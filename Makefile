@@ -40,7 +40,9 @@ staple:
 check-staple:
 	@xcrun stapler validate `find dist | sort -V | tail -n 1`
 
+.PHONY: format
 format: clang-format swift-format
+	clang-format -i -- vendor/pqrs-vendor-lock.json
 
 clang-format:
 	git ls-files -z -- $(CLANG_FORMAT_FILES) | xargs -0 clang-format -i

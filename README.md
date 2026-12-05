@@ -307,3 +307,11 @@ There is an example application for registration with launchd in `examples/SMApp
 
 - [How to be close to DriverKit](DEVELOPMENT.md)
 - [Extracts from xnu](XNU.md)
+
+## Refreshing vendored dependencies
+
+Run the following command from the repository root.
+
+```shell
+make -C vendor update
+```

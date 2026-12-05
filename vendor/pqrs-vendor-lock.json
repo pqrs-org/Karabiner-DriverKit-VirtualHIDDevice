@@ -1,0 +1,12 @@
+[
+  "gsl",
+  "pqrs_hid",
+  "pqrs_osx_autorelease_pool",
+  "pqrs_osx_iokit_return",
+  "pqrs_osx_iokit_service_monitor",
+  "pqrs_osx_iokit_types",
+  "pqrs_osx_process_info",
+  "pqrs_spdlog",
+  "pqrs_unix_domain_stream",
+  "ut"
+]
