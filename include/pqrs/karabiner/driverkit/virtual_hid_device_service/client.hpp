@@ -10,7 +10,9 @@
 #include "parameters.hpp"
 #include "request.hpp"
 #include "response.hpp"
+#include <cstdint>
 #include <cstring>
+#include <optional>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/gsl.hpp>
 #include <pqrs/hid.hpp>
@@ -25,18 +27,46 @@ private:
   pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  // Signals (invoked from the dispatcher thread)
+  struct handlers final {
+    std::function<void(const std::string&)> warning_reported{};
+    std::function<void()> connected{};
+    std::function<void(const asio::error_code&)> connect_failed{};
+    std::function<void()> closed{};
+    std::function<void(const asio::error_code&)> error_occurred{};
+    std::function<void(bool)> driver_activated{};
+    std::function<void(bool)> driver_connected{};
+    std::function<void(bool)> driver_version_mismatched{};
+    std::function<void(bool)> virtual_hid_keyboard_ready{};
+    std::function<void(bool)> virtual_hid_pointing_ready{};
+  };
 
-  nod::signal<void(const std::string&)> warning_reported;
-  nod::signal<void()> connected;
-  nod::signal<void(const asio::error_code&)> connect_failed;
-  nod::signal<void()> closed;
-  nod::signal<void(const asio::error_code&)> error_occurred;
-  nod::signal<void(bool)> driver_activated;
-  nod::signal<void(bool)> driver_connected;
-  nod::signal<void(bool)> driver_version_mismatched;
-  nod::signal<void(bool)> virtual_hid_keyboard_ready;
-  nod::signal<void(bool)> virtual_hid_pointing_ready;
+  // Handlers run on the dispatcher thread. Keep the returned connection while
+  // notifications are needed and reset or destroy it outside its callbacks.
+  // Handler exceptions are reported to stderr and delivery continues.
+  [[nodiscard]] signal_slot::scoped_connection connect(handlers callbacks) {
+    if (!callbacks.warning_reported &&
+        !callbacks.connected &&
+        !callbacks.connect_failed &&
+        !callbacks.closed &&
+        !callbacks.error_occurred &&
+        !callbacks.driver_activated &&
+        !callbacks.driver_connected &&
+        !callbacks.driver_version_mismatched &&
+        !callbacks.virtual_hid_keyboard_ready &&
+        !callbacks.virtual_hid_pointing_ready) {
+      return {};
+    }
+
+    return notifications_.connect([callbacks = std::move(callbacks)](const notification& deliver) {
+      try {
+        deliver(callbacks);
+      } catch (const std::exception& error) {
+        std::fprintf(stderr, "DriverKit client: notification handler threw: %s\n", error.what());
+      } catch (...) {
+        std::fputs("DriverKit client: notification handler threw an unknown exception\n", stderr);
+      }
+    });
+  }
 
   // Methods
 
@@ -47,6 +77,7 @@ public:
 
   ~client() override {
     detach_from_dispatcher([this] {
+      client_connection_.reset();
       client_ = nullptr;
     });
   }
@@ -67,7 +98,10 @@ public:
 
   void async_stop() {
     enqueue_to_dispatcher([this] {
+      ++transport_generation_;
       connected_ = false;
+      session_.reset();
+      client_connection_.reset();
       client_ = nullptr;
 
       clear_state();
@@ -156,20 +190,39 @@ public:
   }
 
 private:
+  using notification = std::function<void(const handlers&)>;
+
+  template <auto Member, typename... Args>
+  void notify(const Args&... args) {
+    notifications_([&](const handlers& callbacks) {
+      if (const auto& callback = callbacks.*Member) {
+        callback(args...);
+      }
+    });
+  }
+
   enum class request_error_handling {
     report_error,
     discard,
   };
 
+  auto make_attachment_check() const {
+    return [this, lifetime = std::weak_ptr{lifetime_}] {
+      return !lifetime.expired() && attached();
+    };
+  }
+
   // This method is executed in the dispatcher thread.
   void clear_state() {
     last_virtual_hid_keyboard_ready_ = std::nullopt;
-    virtual_hid_keyboard_ready(false);
-
     last_virtual_hid_pointing_ready_ = std::nullopt;
-    virtual_hid_pointing_ready(false);
-
     last_virtual_hid_keyboard_parameters_ = std::nullopt;
+
+    const auto is_attached = make_attachment_check();
+    notify<&handlers::virtual_hid_keyboard_ready>(false);
+    if (is_attached()) {
+      notify<&handlers::virtual_hid_pointing_ready>(false);
+    }
   }
 
   // This method is executed in the dispatcher thread.
@@ -189,69 +242,83 @@ private:
                                                            constants::get_server_socket_file_path(),
                                                            options);
 
-    client_->connected.connect([this](auto&&) {
-      enqueue_to_dispatcher([this] {
-        connected_ = true;
-        connected();
-      });
-    });
+    const auto generation = ++transport_generation_;
+    client_connection_ = client_->connect({
+        .peer_verification_failed = [this](auto&&) {
+          enqueue_to_dispatcher([this] {
+            notify<&handlers::warning_reported>("peer_verification_failed");
+          });
+        },
+        .connect_failed = [this](auto&& error_code) {
+          enqueue_to_dispatcher([this, error_code] {
+            notify<&handlers::connect_failed>(error_code);
+          });
+        },
+        .received = [this](const auto& buffer) {
+          enqueue_to_dispatcher([this, session = session_, buffer] {
+            if (session && session_ == session) {
+              handle_message(buffer);
+            }
+          });
+        },
+        .request_received = [this](auto request, const auto& buffer) {
+          enqueue_to_dispatcher([this, session = session_, request, buffer] {
+            if (session && session_ == session && client_ &&
+                client_->async_respond(request, {}) == unix_domain_stream::submission_result::accepted) {
+              handle_message(buffer);
+            }
+          });
+        },
+        .session_started = [this](const auto& context) {
+          session_ = context.session;
+          connected_ = true;
+          enqueue_to_dispatcher([this, session = context.session] {
+            if (session_ == session) {
+              notify<&handlers::connected>();
+            }
+          });
+        },
+        .session_ended = [this, generation](const auto& context, const auto& error) {
+          if (session_ != context.session) {
+            return;
+          }
 
-    client_->connect_failed.connect([this](auto&& error_code) {
-      enqueue_to_dispatcher([this, error_code] {
-        connected_ = false;
-        connect_failed(error_code);
-      });
-    });
-
-    client_->closed.connect([this] {
-      enqueue_to_dispatcher([this] {
-        connected_ = false;
-        closed();
-
-        clear_state();
-      });
-    });
-
-    client_->error_occurred.connect([this](auto&& error_code) {
-      enqueue_to_dispatcher([this, error_code] {
-        error_occurred(error_code);
-      });
-    });
-
-    client_->peer_verification_failed.connect([this](auto&&) {
-      enqueue_to_dispatcher([this] {
-        warning_reported("peer_verification_failed");
-      });
-    });
-
-    client_->received.connect([](auto&&) {
-      // Do nothing
-    });
-
-    client_->request_received.connect([this](auto request_id, auto&& buffer) {
-      enqueue_to_dispatcher([this, request_id, buffer] {
-        handle_message(buffer);
-
-        if (client_) {
-          client_->async_respond(request_id,
-                                 {});
-        }
-      });
+          session_.reset();
+          const bool submission_rejected = !connected_;
+          connected_ = false;
+          enqueue_to_dispatcher([this, generation, error, submission_rejected] {
+            if (transport_generation_ != generation) {
+              return;
+            }
+            const auto is_attached = make_attachment_check();
+            if (error != asio::error::operation_aborted &&
+                (submission_rejected || error != asio::error::connection_reset)) {
+              notify<&handlers::error_occurred>(error);
+            }
+            if (is_attached()) {
+              notify<&handlers::closed>();
+            }
+            if (is_attached()) {
+              clear_state();
+            }
+          });
+        },
     });
   }
 
   // This method is executed in the dispatcher thread.
-  void handle_message(pqrs::not_null_shared_ptr_t<std::vector<uint8_t>> buffer) {
+  void handle_message(pqrs::not_null_shared_ptr_t<const std::vector<uint8_t>> buffer) {
     if (buffer->empty()) {
       return;
     }
 
     const auto& response_buffer = *buffer;
     if (response_buffer.size() % 2 != 0) {
-      warning_reported("virtual_hid_device_service::client: message buffer size is invalid");
+      notify<&handlers::warning_reported>("virtual_hid_device_service::client: message buffer size is invalid");
       return;
     }
 
+    const auto is_attached = make_attachment_check();
     for (auto index : std::views::iota(size_t{0}, response_buffer.size() / 2)) {
       auto response_type = response(response_buffer[index * 2]);
       auto value = response_buffer[index * 2 + 1];
@@ -261,30 +328,33 @@ private:
           break;
 
         case response::driver_activated:
-          driver_activated(value);
+          notify<&handlers::driver_activated>(value);
           break;
 
         case response::driver_connected:
-          driver_connected(value);
+          notify<&handlers::driver_connected>(value);
           break;
 
         case response::driver_version_mismatched:
-          driver_version_mismatched(value);
+          notify<&handlers::driver_version_mismatched>(value);
           break;
 
         case response::virtual_hid_keyboard_ready:
           last_virtual_hid_keyboard_ready_ = value;
-          virtual_hid_keyboard_ready(value);
+          notify<&handlers::virtual_hid_keyboard_ready>(value);
           break;
 
         case response::virtual_hid_pointing_ready:
           last_virtual_hid_pointing_ready_ = value;
-          virtual_hid_pointing_ready(value);
+          notify<&handlers::virtual_hid_pointing_ready>(value);
           break;
 
         default:
-          warning_reported("virtual_hid_device_service::client: unknown message");
+          notify<&handlers::warning_reported>("virtual_hid_device_service::client: unknown message");
           break;
+      }
+      if (!is_attached()) {
+        return;
       }
     }
   }
@@ -295,28 +365,48 @@ private:
       // Input reports describe transient state and must not be replayed after
       // reconnection. Discard them while there is no server connection rather
       // than reporting one not_connected error for every input event.
-      if (error_handling == request_error_handling::discard &&
-          !connected_) {
+      if (!connected_ && (session_ || error_handling == request_error_handling::discard)) {
         return;
       }
 
       if (client_) {
-        client_->async_request(
+        const auto result = client_->async_request_with_context(
             *request_buffer,
-            [this, error_handling](auto&& error_code, auto&& response_buffer) {
-              enqueue_to_dispatcher([this, error_code, response_buffer, error_handling] {
+            [this, generation = transport_generation_, session = session_, error_handling](auto&& error_code, auto&& response_buffer, auto context) {
+              // session_ended reports this connection failure once.
+              if (context.ended_session) {
+                return;
+              }
+              enqueue_to_dispatcher([this, generation, session, error_code, response_buffer, error_handling] {
+                if (transport_generation_ != generation || (session && session_ != session)) {
+                  return;
+                }
                 if (error_code) {
                   if (error_handling == request_error_handling::discard) {
                     return;
                   }
 
-                  error_occurred(error_code);
+                  notify<&handlers::error_occurred>(error_code);
                   return;
                 }
 
-                handle_message(response_buffer);
+                if (response_buffer) {
+                  handle_message(std::shared_ptr<const std::vector<uint8_t>>(response_buffer));
+                }
               });
             });
+        if (result == unix_domain_stream::submission_result::retryable && session_) {
+          connected_ = false;
+          return;
+        }
+        if (result != unix_domain_stream::submission_result::accepted &&
+            error_handling == request_error_handling::report_error) {
+          last_virtual_hid_keyboard_parameters_.reset();
+          notify<&handlers::error_occurred>(
+              std::make_error_code(result == unix_domain_stream::submission_result::retryable
+                                       ? std::errc::resource_unavailable_try_again
+                                       : std::errc::operation_canceled));
+        }
       }
     });
   }
@@ -350,7 +440,12 @@ private:
                 sizeof(data));
   }
 
+  const std::shared_ptr<const void> lifetime_{std::make_shared<const bool>(true)};
   std::unique_ptr<unix_domain_stream::client> client_;
+  signal_slot::scoped_connection client_connection_;
+  signal_slot::signal<void(const notification&)> notifications_;
+  uint64_t transport_generation_{0};
+  std::optional<unix_domain_stream::session_id> session_;
   bool connected_{false};
 
   std::optional<bool> last_virtual_hid_keyboard_ready_;

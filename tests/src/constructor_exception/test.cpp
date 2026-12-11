@@ -95,6 +95,32 @@ int main() {
     }));
   });
   passed &= future.get();
+
+  {
+    pqrs::karabiner::driverkit::virtual_hid_device_service::client client;
+    bool keyboard_notified = false;
+    bool pointing_notified = false;
+    auto connection = client.connect({
+        .virtual_hid_keyboard_ready = [&](bool ready) {
+          keyboard_notified = !ready;
+          client.detach_from_dispatcher();
+        },
+        .virtual_hid_pointing_ready = [&](bool) {
+          pointing_notified = true;
+        },
+    });
+    std::promise<bool> stopped;
+    auto stop_result = stopped.get_future();
+    client.async_stop();
+    task.enqueue_to_dispatcher([&] {
+      stopped.set_value(keyboard_notified && !pointing_notified);
+    });
+    if (!stop_result.get()) {
+      std::fprintf(stderr, "DriverKit client continued readiness delivery after detach\n");
+      passed = false;
+    }
+  }
+
   task.detach_from_dispatcher();
 
   run_loop_thread->terminate();

@@ -6,7 +6,6 @@
 #include <array>
 #include <gsl/gsl>
 #include <memory>
-#include <nod/nod.hpp>
 #include <optional>
 #include <os/log.h>
 #include <pqrs/cf/cf_ptr.hpp>
@@ -19,6 +18,7 @@
 #include <pqrs/osx/iokit_object_ptr.hpp>
 #include <pqrs/osx/iokit_return.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <vector>
 
 class io_service_client final : public pqrs::dispatcher::extra::dispatcher_client {
@@ -29,9 +29,9 @@ private:
 public:
   // Signals (invoked from the dispatcher thread)
 
-  nod::signal<void()> opened;
-  nod::signal<void()> closed;
-  nod::signal<void()> state_changed;
+  pqrs::signal_slot::signal<void()> opened;
+  pqrs::signal_slot::signal<void()> closed;
+  pqrs::signal_slot::signal<void()> state_changed;
 
   // Methods
 
@@ -50,6 +50,7 @@ public:
         close_connection(matched_service->get_registry_entry_id());
       }
 
+      service_monitor_connection_.reset();
       service_monitor_ = nullptr;
     });
   }
@@ -124,42 +125,42 @@ public:
                                                                               run_loop_thread_,
                                                                               *matching_dictionary);
 
-        service_monitor_->service_matched.connect([this](auto&& registry_entry_id, auto&& service_ptr) {
-          logger::get_logger()->debug("{0} iokit_service_monitor::service_matched",
-                                      log_label_);
+        service_monitor_connection_ = service_monitor_->connect({
+            .service_matched = [this](auto&& registry_entry_id, auto&& service_ptr) {
+              logger::get_logger()->debug("{0} iokit_service_monitor::service_matched",
+                                          log_label_);
 
-          matched_services_.insert(registry_entry_id,
-                                   service_ptr);
+              matched_services_.insert(registry_entry_id,
+                                       service_ptr);
 
-          open_connection();
+              open_connection();
 
-          enqueue_to_dispatcher([this] {
-            state_changed();
-          });
-        });
+              enqueue_to_dispatcher([this] {
+                state_changed();
+              });
+            },
+            .service_terminated = [this](auto&& registry_entry_id) {
+              logger::get_logger()->debug("{0} iokit_service_monitor::service_terminated",
+                                          log_label_);
 
-        service_monitor_->service_terminated.connect([this](auto&& registry_entry_id) {
-          logger::get_logger()->debug("{0} iokit_service_monitor::service_terminated",
-                                      log_label_);
+              close_connection(registry_entry_id);
 
-          close_connection(registry_entry_id);
+              matched_services_.erase(registry_entry_id);
 
-          matched_services_.erase(registry_entry_id);
+              // If the alive connection is closed by `close_connection`,
+              // we attempt to connect to the next available service.
+              open_connection();
 
-          // If the alive connection is closed by `close_connection`,
-          // we attempt to connect to the next available service.
-          open_connection();
-
-          enqueue_to_dispatcher([this] {
-            state_changed();
-          });
-        });
-
-        service_monitor_->error_occurred.connect([this](auto&& message, auto&& kern_return) {
-          logger::get_logger()->error("{0} iokit_service_monitor {1} {2}",
-                                      log_label_,
-                                      message,
-                                      kern_return);
+              enqueue_to_dispatcher([this] {
+                state_changed();
+              });
+            },
+            .error_occurred = [this](auto&& message, auto&& kern_return) {
+              logger::get_logger()->error("{0} iokit_service_monitor {1} {2}",
+                                          log_label_,
+                                          message,
+                                          kern_return);
+            },
         });
 
         service_monitor_->async_start();
@@ -242,7 +243,7 @@ public:
   }
 
   void async_post_report(pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method user_client_method,
-                         std::shared_ptr<std::vector<uint8_t>> report_buffer,
+                         std::shared_ptr<const std::vector<uint8_t>> report_buffer,
                          size_t report_offset,
                          const char* report_name) const {
     enqueue_to_dispatcher([this, user_client_method, report_buffer, report_offset, report_name] {
@@ -618,6 +619,7 @@ private:
   std::string log_label_;
   std::string service_name_{"org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot"};
   std::unique_ptr<pqrs::osx::iokit_service_monitor> service_monitor_;
+  pqrs::signal_slot::scoped_connection service_monitor_connection_;
   matched_services matched_services_;
   pqrs::osx::iokit_object_ptr connection_;
 

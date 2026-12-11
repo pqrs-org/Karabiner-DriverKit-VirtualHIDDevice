@@ -4,9 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <memory>
-#include <nod/nod.hpp>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <pqrs/unix_domain_stream.hpp>
 #include <unordered_map>
 #include <utility>
@@ -18,7 +18,7 @@ private:
   pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  nod::signal<void(pqrs::unix_domain_stream::peer_id, const std::vector<uint8_t>&)> status_changed;
+  pqrs::signal_slot::signal<void(pqrs::unix_domain_stream::peer_id, const std::vector<uint8_t>&)> status_changed;
 
   virtual_hid_device_service_clients_manager(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher,
                                              pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread)
@@ -52,10 +52,12 @@ public:
                                                 run_loop_thread_,
                                                 log_label);
 
-    entry->status_changed.connect([this, peer_id](const auto& response) {
-      status_changed(peer_id,
-                     response);
-    });
+    // The entry owns this subscription for its lifetime.
+    static_cast<void>(entry->status_changed.connect([this, peer_id](const auto& response) {
+                                             status_changed(peer_id,
+                                                            response);
+                                           })
+                          .release());
 
     client_entries_[peer_id] = std::move(entry);
 
@@ -180,7 +182,7 @@ public:
 
   // This method needs to be called in the dispatcher thread.
   void post_keyboard_report(pqrs::unix_domain_stream::peer_id peer_id,
-                            std::shared_ptr<std::vector<uint8_t>> buffer,
+                            std::shared_ptr<const std::vector<uint8_t>> buffer,
                             size_t report_offset,
                             pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method user_client_method,
                             const char* report_name,
@@ -198,7 +200,7 @@ public:
 
   // This method needs to be called in the dispatcher thread.
   void post_pointing_report(pqrs::unix_domain_stream::peer_id peer_id,
-                            std::shared_ptr<std::vector<uint8_t>> buffer,
+                            std::shared_ptr<const std::vector<uint8_t>> buffer,
                             size_t report_offset,
                             pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method user_client_method,
                             const char* report_name,
@@ -221,7 +223,7 @@ private:
     pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
   public:
-    nod::signal<void(const std::vector<uint8_t>&)> status_changed;
+    pqrs::signal_slot::signal<void(const std::vector<uint8_t>&)> status_changed;
 
     client_entry(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher,
                  pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread,
@@ -235,17 +237,11 @@ private:
                                                                                         run_loop_thread_,
                                                                                         log_label);
 
-            no_virtual_devices_io_service_client_->opened.connect([] {
-              // Do nothing
-            });
-
-            no_virtual_devices_io_service_client_->closed.connect([] {
-              // Do nothing
-            });
-
-            no_virtual_devices_io_service_client_->state_changed.connect([this] {
-              check_status_changed();
-            });
+            // The I/O client owns this subscription until it is destroyed.
+            static_cast<void>(no_virtual_devices_io_service_client_->state_changed.connect([this] {
+                                                                                    check_status_changed();
+                                                                                  })
+                                  .release());
 
             no_virtual_devices_io_service_client_->async_start();
 
@@ -451,20 +447,19 @@ private:
       client = std::make_shared<io_service_client>(weak_dispatcher_,
                                                    run_loop_thread_,
                                                    log_label_);
-      client->state_changed.connect([this] {
-        check_status_changed();
-      });
+      // The I/O client owns these subscriptions until it is destroyed.
+      static_cast<void>(client->state_changed.connect([this] {
+                                               check_status_changed();
+                                             })
+                            .release());
 
-      client->opened.connect([weak_client = std::weak_ptr<io_service_client>(client),
-                              initialize_client] {
-        if (auto client = weak_client.lock()) {
-          initialize_client(client);
-        }
-      });
-
-      client->closed.connect([] {
-        // Do nothing
-      });
+      static_cast<void>(client->opened.connect([weak_client = std::weak_ptr<io_service_client>(client),
+                                                initialize_client] {
+                                        if (auto client = weak_client.lock()) {
+                                          initialize_client(client);
+                                        }
+                                      })
+                            .release());
 
       client->async_start();
 
@@ -555,7 +550,7 @@ private:
 
   template <typename GetIoServiceClient>
   void post_report(pqrs::unix_domain_stream::peer_id peer_id,
-                   std::shared_ptr<std::vector<uint8_t>> buffer,
+                   std::shared_ptr<const std::vector<uint8_t>> buffer,
                    size_t report_offset,
                    pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method user_client_method,
                    const char* report_name,

@@ -6,6 +6,7 @@
   "pqrs_osx_iokit_service_monitor",
   "pqrs_osx_iokit_types",
   "pqrs_osx_process_info",
+  "pqrs_signal_slot",
   "pqrs_spdlog",
   "pqrs_unix_domain_stream",
   "ut"
