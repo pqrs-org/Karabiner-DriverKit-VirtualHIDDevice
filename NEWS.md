@@ -1,9 +1,26 @@
 # Changelog
 
-## Beta
+## Karabiner-DriverKit-VirtualHIDDevice 9.0.0
 
+- 📅 Release date
+    - Dec 11, 2026
 - ⚠️ Breaking changes
-    - The C++ client now registers callbacks through `client::connect(handlers)`. Replace individual signal subscriptions with a call to `connect` and keep the returned connection for as long as you need callbacks. See the [C++ client example](examples/virtual-hid-device-service-client/src/main.cpp) for the updated usage.
+    - The C++ client now registers callbacks through `client::connect(handlers)`.
+      Replace individual signal subscriptions with a call to `connect` and keep the returned connection for as long as you need callbacks.
+      See the [C++ client example](examples/virtual-hid-device-service-client/src/main.cpp) for the updated usage.
+- ⚡️ Improvements
+    - Bounded the number of queued messages and pending requests on the local connection between the client and daemon.
+    - Improved disconnect handling so callbacks from an ended session cannot update the current session's device state.
+    - Switched to vendor-package-manager for refreshing vendored dependencies.
+      See [Refreshing vendored dependencies](README.md#refreshing-vendored-dependencies).
+    - Replaced `nod` with pqrs::signal_slot v1.0.0.
+    - Updated dependent vendor code:
+        - pqrs::hid v3.6.0
+        - pqrs::json v2.0.0
+        - pqrs::osx::iokit_service_monitor v7.0.0
+        - pqrs::osx::iokit_types v6.5.0
+        - pqrs::spdlog v5.0.0
+        - pqrs::unix_domain_stream v8.0.0
 
 ## Karabiner-DriverKit-VirtualHIDDevice 8.9.0
 
