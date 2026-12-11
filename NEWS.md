@@ -1,5 +1,10 @@
 # Changelog
 
+## Beta
+
+- ⚠️ Breaking changes
+    - The C++ client now registers callbacks through `client::connect(handlers)`. Replace individual signal subscriptions with a call to `connect` and keep the returned connection for as long as you need callbacks. See the [C++ client example](examples/virtual-hid-device-service-client/src/main.cpp) for the updated usage.
+
 ## Karabiner-DriverKit-VirtualHIDDevice 8.9.0
 
 - 📅 Release date
