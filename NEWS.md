@@ -13,7 +13,7 @@
     - Improved disconnect handling so callbacks from an ended session cannot update the current session's device state.
     - Switched to vendor-package-manager for refreshing vendored dependencies.
       See [Refreshing vendored dependencies](README.md#refreshing-vendored-dependencies).
-    - Replaced `nod` with pqrs::signal_slot v1.0.0.
+    - Replaced `nod` with pqrs::signal_slot.
     - Updated dependent vendor code:
         - pqrs::hid v3.6.0
         - pqrs::json v2.0.0
