@@ -184,6 +184,8 @@ private:
                                       peer_id, error.message());
           virtual_hid_device_service_clients_manager_->erase_client(peer_id);
         },
+        // .peer_error_occurred is omitted because .session_ended already logs
+        // the I/O error that closed the peer.
         .received = [](auto peer_id, const auto&) {
           // The service accepts client commands through request_received so it can reply.
           logger::get_logger()->debug("virtual_hid_device_service_server: ignored unsolicited message ({0})", peer_id);

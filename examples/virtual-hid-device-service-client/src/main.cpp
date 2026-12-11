@@ -188,7 +188,7 @@ int main() {
         std::cout << "client2 error_occurred " << error_code << std::endl;
       },
       // .driver_activated, .driver_connected, and .driver_version_mismatched
-      // are displayed by client1.
+      // are omitted because client1 already displays them.
       .virtual_hid_keyboard_ready = [&client2, &client_mutex, &keyboard_thread2, &keyboard_thread_mutex](auto&& ready) {
         if (ready) {
           std::lock_guard<std::mutex> lock(keyboard_thread_mutex);
@@ -221,7 +221,7 @@ int main() {
           }
         }
       },
-      // .virtual_hid_pointing_ready is unused because client2 only initializes a keyboard.
+      // .virtual_hid_pointing_ready is omitted because client2 only initializes a keyboard.
   });
 
   client2->async_start();

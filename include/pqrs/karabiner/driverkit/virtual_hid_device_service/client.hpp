@@ -288,6 +288,8 @@ private:
             }
           });
         },
+        // .error_occurred is omitted because .session_ended already reports
+        // the I/O error that closed the connection.
         .received = [this](const auto& buffer) {
           enqueue_to_dispatcher([this, session = session_, buffer] {
             if (session && session_ == session) {
