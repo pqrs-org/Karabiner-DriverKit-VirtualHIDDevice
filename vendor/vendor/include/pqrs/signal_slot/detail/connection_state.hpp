@@ -11,8 +11,7 @@
 #include <pqrs/gsl.hpp>
 #include <utility>
 
-namespace pqrs::signal_slot {
-namespace detail {
+namespace pqrs::signal_slot::detail {
 // The handle can observe disconnection and destruction without owning the slot.
 class handler_lifetime final {
 public:
@@ -106,66 +105,4 @@ struct connection_state {
 protected:
   std::recursive_mutex invocation_mutex_;
 };
-} // namespace detail
-
-template <typename Signature>
-class signal;
-
-class connection final {
-public:
-  connection() noexcept = default;
-  connection(connection&&) noexcept = default;
-  connection& operator=(connection&&) noexcept = default;
-
-  [[nodiscard]] bool connected() const noexcept {
-    return lifetime_ && lifetime_->connected();
-  }
-
-  // Prefer a scoped_connection for automatic disconnection and waiting.
-  // This does not wait for callback completion. A callback already selected
-  // for invocation may still run. Keep objects it borrows alive until it finishes.
-  // The handler and its captures may be destroyed synchronously on the calling
-  // thread. Release any locks their destructors may need before calling this.
-  // Destroying this handle leaves the subscription in place.
-  void unsafe_disconnect() const noexcept {
-    if (auto state = state_.lock()) {
-      state->disconnect();
-    }
-  }
-
-private:
-  template <typename>
-  friend class signal;
-  friend class scoped_connection;
-
-  explicit connection(const std::shared_ptr<detail::connection_state>& state) noexcept
-      : state_(state),
-        lifetime_(state->lifetime.get()) {
-  }
-
-  connection(const connection&) noexcept = default;
-
-  void abort_if_active_on_this_thread() const noexcept {
-    if (lifetime_) {
-      lifetime_->abort_if_destroying_on_this_thread();
-      if (detail::connection_state::invocation::includes(*lifetime_)) {
-        std::abort();
-      }
-    }
-  }
-
-  void disconnect_and_wait() const noexcept {
-    abort_if_active_on_this_thread();
-    if (auto state = state_.lock()) {
-      state->disconnect();
-      state->destroy_handler();
-    }
-    if (lifetime_) {
-      lifetime_->wait_until_destroyed();
-    }
-  }
-
-  std::weak_ptr<detail::connection_state> state_;
-  std::shared_ptr<detail::handler_lifetime> lifetime_;
-};
-} // namespace pqrs::signal_slot
+} // namespace pqrs::signal_slot::detail
