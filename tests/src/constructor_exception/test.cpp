@@ -101,6 +101,9 @@ int main() {
     bool keyboard_notified = false;
     bool pointing_notified = false;
     auto connection = client.connect({
+        // .warning_reported, .connected, .connect_failed, .closed, .error_occurred,
+        // .driver_activated, .driver_connected, and .driver_version_mismatched
+        // are outside this test of readiness notifications from async_stop.
         .virtual_hid_keyboard_ready = [&](bool ready) {
           keyboard_notified = !ready;
           client.detach_from_dispatcher();

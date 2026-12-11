@@ -64,15 +64,15 @@ private:
 
 public:
   struct handlers final {
-    std::function<void(const peer_credentials&)> connected{};
+    // Each successful reconnect has a new session ID.
+    std::function<void(const session_context&, const peer_credentials&)> session_started{};
     std::function<void(const peer_credentials&)> peer_verification_failed{};
     std::function<void(const asio::error_code&)> connect_failed{};
-    std::function<void()> closed{};
+    // Reports the close reason for an announced session while the client is alive.
+    std::function<void(const session_context&, const std::error_code&)> session_ended{};
     std::function<void(const asio::error_code&)> error_occurred{};
     std::function<void(not_null_shared_ptr_t<const std::vector<uint8_t>>)> received{};
     std::function<void(client_request, not_null_shared_ptr_t<const std::vector<uint8_t>>)> request_received{};
-    std::function<void(const session_context&)> session_started{};
-    std::function<void(const session_context&, const std::error_code&)> session_ended{};
   };
 
   [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks) const {
@@ -136,15 +136,19 @@ public:
   }
 
   void async_start() {
-    enqueue_to_dispatcher([this] {
+    std::lock_guard lock(submission_mutex_);
+    enqueue_to_dispatcher([this, stop_generation = stop_generation_] {
       notification_scope_.start();
-      connect();
+      connect(stop_generation);
     });
   }
 
-  void async_stop() {
-    enqueue_to_dispatcher([this] {
-      stop();
+  void async_stop(std::function<void()> completion = {}) {
+    std::lock_guard lock(submission_mutex_);
+    ++stop_generation_;
+    accepting_submissions_ = false;
+    enqueue_to_dispatcher([this, completion = std::move(completion)]() mutable {
+      stop(std::move(completion));
     });
   }
 
@@ -220,15 +224,13 @@ public:
 
 private:
   handler_signal<handlers,
-                 &handlers::connected,
+                 &handlers::session_started,
                  &handlers::peer_verification_failed,
                  &handlers::connect_failed,
-                 &handlers::closed,
+                 &handlers::session_ended,
                  &handlers::error_occurred,
                  &handlers::received,
-                 &handlers::request_received,
-                 &handlers::session_started,
-                 &handlers::session_ended>
+                 &handlers::request_received>
       notifications_;
 
   friend class client_test_access;
@@ -241,6 +243,11 @@ private:
     }
 
     std::shared_ptr<peer> current;
+    std::lock_guard lock(submission_mutex_);
+    if (!accepting_submissions_) {
+      return request ? submission_result::permanent_failure : submission_result::retryable;
+    }
+
     {
       std::lock_guard lock(peer_mutex_);
       current = peer_;
@@ -255,14 +262,16 @@ private:
     auto target = std::weak_ptr(current);
     return send_submissions_.post(
         io_ctx_, data,
-        [weak_self = weak_from_this(), target, session = current->get_session_state(), function = std::move(function)](const auto& data) mutable {
-          if (auto self = weak_self.lock()) {
-            auto peer = target.lock();
-            if (peer != self->peer_) {
-              peer.reset();
+        [&] {
+          return [weak_self = weak_from_this(), target, session = current->get_session_state(), function = std::move(function)](const auto& data) mutable {
+            if (auto self = weak_self.lock()) {
+              auto peer = target.lock();
+              if (peer != self->peer_) {
+                peer.reset();
+              }
+              function(*self, peer, data, session);
             }
-            function(*self, peer, data, session);
-          }
+          };
         },
         [&] {
           return current->send_queue_congested();
@@ -278,32 +287,55 @@ private:
   }
 
   // This method is executed in the dispatcher thread.
-  void stop() {
+  void stop(std::function<void()> completion) {
     notification_scope_.stop();
     reconnect_task_.cancel();
     auto weak_self = weak_from_this();
 
     asio::post(
         io_ctx_,
-        [weak_self] {
+        [weak_self, completion = std::move(completion)]() mutable {
           if (auto self = weak_self.lock()) {
             self->close_connecting_socket();
             self->close_peer(asio::error::operation_aborted);
+
+            if (completion) {
+              // Peer closes are posted to this executor. Let their close
+              // completions queue session_ended before posting stop completion.
+              asio::post(self->io_ctx_,
+                         [weak_self, completion = std::move(completion)]() mutable {
+                           if (auto self = weak_self.lock()) {
+                             self->enqueue_to_dispatcher(std::move(completion));
+                           }
+                         });
+            }
           }
         });
   }
 
   // This method is executed in the dispatcher thread.
-  void connect() {
+  void connect(std::optional<uint64_t> restart_after = std::nullopt) {
     auto weak_self = weak_from_this();
     auto notification_token = notification_scope_.capture();
 
     asio::post(
         io_ctx_,
-        [weak_self, notification_token] {
+        [weak_self, notification_token, restart_after] {
           auto self = weak_self.lock();
-          if (!self ||
-              !self->notification_scope_.is_current(notification_token) ||
+          if (!self) {
+            return;
+          }
+
+          if (restart_after) {
+            // Reopen after the previous stop removed its peers. The start
+            // still applies when invalidation only cancels this connect attempt.
+            std::lock_guard lock(self->submission_mutex_);
+            if (self->stop_generation_ == *restart_after) {
+              self->accepting_submissions_ = true;
+            }
+          }
+
+          if (!self->notification_scope_.is_current(notification_token) ||
               self->connecting_socket_ ||
               self->peer_) {
             return;
@@ -556,7 +588,6 @@ private:
                   self->notification_scope_.enqueue(
                       notification_token,
                       [self] {
-                        self->notifications_.emit(&handlers::closed);
                         self->schedule_reconnect();
                       });
                 });
@@ -574,8 +605,7 @@ private:
         [self = shared_from_this(), credentials, session = p->get_session_state()] {
           session->announced = true;
           self->announced_session_ = session->id;
-          self->notifications_.emit(&handlers::session_started, session_context{session->id, std::nullopt});
-          self->notifications_.emit(&handlers::connected, credentials);
+          self->notifications_.emit(&handlers::session_started, session_context{session->id, std::nullopt}, credentials);
         });
   }
 
@@ -626,7 +656,6 @@ private:
           notification_scope_.enqueue(
               notification_token,
               [self = shared_from_this()] {
-                self->notifications_.emit(&handlers::closed);
                 self->schedule_reconnect();
               });
         }
@@ -677,6 +706,10 @@ private:
 
   notification_scope notification_scope_{*this};
   asio::io_context& io_ctx_{runtime::get_io_context()};
+  // Serializes submission through I/O queue insertion with lifecycle requests.
+  std::mutex submission_mutex_;
+  uint64_t stop_generation_{0};
+  bool accepting_submissions_{true};
   send_submission_queue send_submissions_{options_.common_parameters.max_pending_send_count,
                                           options_.common_parameters.max_pending_send_bytes};
   const not_null_shared_ptr_t<std::atomic_size_t> pending_receive_count_{std::make_shared<std::atomic_size_t>(0)};
@@ -745,8 +778,11 @@ public:
     state_->async_start();
   }
 
-  void async_stop() const {
-    state_->async_stop();
+  // Completion runs on the dispatcher after session_ended for the sessions
+  // closed by this stop. Submissions are rejected until the next start.
+  // Keep this object, its subscriptions, and the dispatcher alive until completion.
+  void async_stop(std::function<void()> completion = {}) const {
+    state_->async_stop(std::move(completion));
   }
 
   void async_invalidate_connection() const {
@@ -755,7 +791,7 @@ public:
 
   // An accepted operation entered the local submission queue. If there is
   // no connection, or pending submissions fill the queue, send and request
-  // can be retried after connected. Congestion closes the affected connection
+  // can be retried after session_started. Congestion closes the affected connection
   // with asio::error::no_buffer_space. Payloads above the message or frame
   // limit, or too large for an empty queue, are permanently rejected.
   // A send queued on a connection that closes before I/O is discarded.

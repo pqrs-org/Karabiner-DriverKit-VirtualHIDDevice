@@ -244,6 +244,15 @@ private:
 
     const auto generation = ++transport_generation_;
     client_connection_ = client_->connect({
+        .session_started = [this](const auto& context, const auto&) {
+          session_ = context.session;
+          connected_ = true;
+          enqueue_to_dispatcher([this, session = context.session] {
+            if (session_ == session) {
+              notify<&handlers::connected>();
+            }
+          });
+        },
         .peer_verification_failed = [this](auto&&) {
           enqueue_to_dispatcher([this] {
             notify<&handlers::warning_reported>("peer_verification_failed");
@@ -252,30 +261,6 @@ private:
         .connect_failed = [this](auto&& error_code) {
           enqueue_to_dispatcher([this, error_code] {
             notify<&handlers::connect_failed>(error_code);
-          });
-        },
-        .received = [this](const auto& buffer) {
-          enqueue_to_dispatcher([this, session = session_, buffer] {
-            if (session && session_ == session) {
-              handle_message(buffer);
-            }
-          });
-        },
-        .request_received = [this](auto request, const auto& buffer) {
-          enqueue_to_dispatcher([this, session = session_, request, buffer] {
-            if (session && session_ == session && client_ &&
-                client_->async_respond(request, {}) == unix_domain_stream::submission_result::accepted) {
-              handle_message(buffer);
-            }
-          });
-        },
-        .session_started = [this](const auto& context) {
-          session_ = context.session;
-          connected_ = true;
-          enqueue_to_dispatcher([this, session = context.session] {
-            if (session_ == session) {
-              notify<&handlers::connected>();
-            }
           });
         },
         .session_ended = [this, generation](const auto& context, const auto& error) {
@@ -303,6 +288,21 @@ private:
             }
           });
         },
+        .received = [this](const auto& buffer) {
+          enqueue_to_dispatcher([this, session = session_, buffer] {
+            if (session && session_ == session) {
+              handle_message(buffer);
+            }
+          });
+        },
+        .request_received = [this](auto request, const auto& buffer) {
+          enqueue_to_dispatcher([this, session = session_, request, buffer] {
+            if (session && session_ == session && client_ &&
+                client_->async_respond(request, {}) == unix_domain_stream::submission_result::accepted) {
+              handle_message(buffer);
+            }
+          });
+        },
     });
   }
 
@@ -325,6 +325,7 @@ private:
 
       switch (response_type) {
         case response::none:
+          // This response carries no status update.
           break;
 
         case response::driver_activated:

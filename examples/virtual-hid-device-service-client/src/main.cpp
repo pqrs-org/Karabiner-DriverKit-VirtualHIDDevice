@@ -169,12 +169,26 @@ int main() {
   //
 
   auto client2_connection = client2->connect({
+      .warning_reported = [](const auto& message) {
+        std::cout << "client2 warning: " << message << std::endl;
+      },
       .connected = [&client2] {
         pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
         parameters.set_country_code(pqrs::hid::country_code::us);
 
         client2->async_virtual_hid_keyboard_initialize(parameters);
       },
+      .connect_failed = [](const auto& error_code) {
+        std::cout << "client2 connect_failed " << error_code << std::endl;
+      },
+      .closed = [] {
+        std::cout << "client2 closed" << std::endl;
+      },
+      .error_occurred = [](const auto& error_code) {
+        std::cout << "client2 error_occurred " << error_code << std::endl;
+      },
+      // .driver_activated, .driver_connected, and .driver_version_mismatched
+      // are displayed by client1.
       .virtual_hid_keyboard_ready = [&client2, &client_mutex, &keyboard_thread2, &keyboard_thread_mutex](auto&& ready) {
         if (ready) {
           std::lock_guard<std::mutex> lock(keyboard_thread_mutex);
@@ -207,6 +221,7 @@ int main() {
           }
         }
       },
+      // .virtual_hid_pointing_ready is unused because client2 only initializes a keyboard.
   });
 
   client2->async_start();

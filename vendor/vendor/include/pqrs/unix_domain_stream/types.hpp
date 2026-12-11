@@ -35,8 +35,10 @@ using request_id = uint64_t;
 using session_id = uint64_t;
 
 struct session_context final {
+  // Match session_started and session_ended on the same endpoint.
   session_id session;
-  // The server's peer ID. A client has only one active session.
+  // On the server, use this ID to send to or close the peer.
+  // On the client, this field is empty.
   std::optional<peer_id> peer;
 };
 

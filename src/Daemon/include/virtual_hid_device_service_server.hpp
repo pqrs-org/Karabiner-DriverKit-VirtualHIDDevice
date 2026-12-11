@@ -165,10 +165,27 @@ private:
             });
           }
         },
-        .closed = [] {
-          logger::get_logger()->debug("virtual_hid_device_service_server: closed");
+        .session_started = [this](const auto& context, const auto&) {
+          const auto peer_id = *context.peer;
+          sessions_.insert_or_assign(peer_id, context.session);
+          logger::get_logger()->debug("virtual_hid_device_service_server: peer_connected ({0})", peer_id);
+          virtual_hid_device_service_clients_manager_->create_client(peer_id);
+          virtual_hid_device_service_clients_manager_->async_check_status_changed(peer_id);
+        },
+        .session_ended = [this](const auto& context, const auto& error) {
+          const auto peer_id = *context.peer;
+          const auto session = sessions_.find(peer_id);
+          if (session == sessions_.end() || session->second != context.session) {
+            return;
+          }
+
+          sessions_.erase(session);
+          logger::get_logger()->debug("virtual_hid_device_service_server: peer_closed ({0}): {1}",
+                                      peer_id, error.message());
+          virtual_hid_device_service_clients_manager_->erase_client(peer_id);
         },
         .received = [](auto peer_id, const auto&) {
+          // The service accepts client commands through request_received so it can reply.
           logger::get_logger()->debug("virtual_hid_device_service_server: ignored unsolicited message ({0})", peer_id);
         },
         .request_received = [this](auto peer_id, auto request_id, auto&& buffer) {
@@ -353,25 +370,6 @@ private:
           if (server_) {
             respond(peer_id, request_id, virtual_hid_device_service_clients_manager_->make_response(peer_id));
           }
-        },
-        .session_started = [this](const auto& context) {
-          const auto peer_id = *context.peer;
-          sessions_.insert_or_assign(peer_id, context.session);
-          logger::get_logger()->debug("virtual_hid_device_service_server: peer_connected ({0})", peer_id);
-          virtual_hid_device_service_clients_manager_->create_client(peer_id);
-          virtual_hid_device_service_clients_manager_->async_check_status_changed(peer_id);
-        },
-        .session_ended = [this](const auto& context, const auto& error) {
-          const auto peer_id = *context.peer;
-          const auto session = sessions_.find(peer_id);
-          if (session == sessions_.end() || session->second != context.session) {
-            return;
-          }
-
-          sessions_.erase(session);
-          logger::get_logger()->debug("virtual_hid_device_service_server: peer_closed ({0}): {1}",
-                                      peer_id, error.message());
-          virtual_hid_device_service_clients_manager_->erase_client(peer_id);
         },
     });
 

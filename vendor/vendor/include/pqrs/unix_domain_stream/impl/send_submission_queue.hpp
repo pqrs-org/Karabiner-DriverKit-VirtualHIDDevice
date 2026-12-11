@@ -52,10 +52,11 @@ public:
     return bytes <= max_bytes_;
   }
 
-  // Callers must check fits before posting.
-  template <typename Function, typename IsPeerCongested, typename OnCongestion>
+  // Callers must check fits before posting. Build the handler only after
+  // admission so rejection leaves the callback with the caller.
+  template <typename MakeFunction, typename IsPeerCongested, typename OnCongestion>
   submission_result post(asio::io_context& io_context, const std::vector<uint8_t>& data,
-                         Function function, IsPeerCongested is_peer_congested, OnCongestion on_congestion) {
+                         MakeFunction make_function, IsPeerCongested is_peer_congested, OnCongestion on_congestion) {
     {
       std::lock_guard lock(usage_->mutex);
       if (is_peer_congested()) {
@@ -73,8 +74,9 @@ public:
 
     // If copying the payload or posting throws, the reservation is released.
     reservation reserved(usage_, data.size());
+    auto payload = data;
     asio::post(io_context,
-               [reserved = std::move(reserved), data, function = std::move(function)] mutable {
+               [reserved = std::move(reserved), data = std::move(payload), function = make_function()] mutable {
                  function(data);
                });
     return submission_result::accepted;
