@@ -18,17 +18,15 @@ private:
   pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  virtual_hid_device_service_server(pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread)
-      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
-        run_loop_thread_(run_loop_thread) {
+  virtual_hid_device_service_server()
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {
     dispatcher_client_constructor_exception_guard_.initialize(
         [&] {
           //
           // Preparation
           //
 
-          virtual_hid_device_service_clients_manager_ = std::make_unique<virtual_hid_device_service_clients_manager>(weak_dispatcher_,
-                                                                                                                     run_loop_thread_);
+          virtual_hid_device_service_clients_manager_ = std::make_unique<virtual_hid_device_service_clients_manager>(weak_dispatcher_);
           status_connection_ = virtual_hid_device_service_clients_manager_->status_changed.connect([this](auto peer_id, const auto& response) {
             async_deliver_status(peer_id,
                                  response);
@@ -426,8 +424,6 @@ private:
           }
         }));
   }
-
-  pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread_;
 
   std::unique_ptr<virtual_hid_device_service_clients_manager> virtual_hid_device_service_clients_manager_;
   std::unique_ptr<pqrs::unix_domain_stream::server> server_;

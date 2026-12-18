@@ -22,10 +22,8 @@ private:
 public:
   pqrs::signal_slot::signal<void(pqrs::unix_domain_stream::peer_id, const std::vector<uint8_t>&)> status_changed;
 
-  virtual_hid_device_service_clients_manager(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher,
-                                             pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread)
-      : dispatcher_client(weak_dispatcher),
-        run_loop_thread_(run_loop_thread) {
+  explicit virtual_hid_device_service_clients_manager(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher)
+      : dispatcher_client(weak_dispatcher) {
     dispatcher_client_constructor_exception_guard_.initialize();
   }
 
@@ -52,7 +50,6 @@ public:
 
     auto entry = std::make_unique<client_entry>(
         weak_dispatcher_,
-        run_loop_thread_,
         log_label,
         [this, peer_id](const auto& response) {
           status_changed(peer_id,
@@ -224,18 +221,15 @@ private:
 
   public:
     client_entry(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher,
-                 pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread,
                  const std::string& log_label,
                  std::function<void(const std::vector<uint8_t>&)> status_handler)
         : dispatcher_client(weak_dispatcher),
-          run_loop_thread_(run_loop_thread),
           log_label_(log_label) {
       dispatcher_client_constructor_exception_guard_.initialize(
           [&] {
             status_connection_ = status_changed_.connect(std::move(status_handler));
 
             no_virtual_devices_io_service_client_ = std::make_shared<io_service_client>(weak_dispatcher_,
-                                                                                        run_loop_thread_,
                                                                                         log_label);
 
             no_virtual_devices_state_connection_ = no_virtual_devices_io_service_client_->state_changed.connect([this] {
@@ -458,7 +452,6 @@ private:
       ++client_generation_id;
 
       auto client = std::make_shared<io_service_client>(weak_dispatcher_,
-                                                        run_loop_thread_,
                                                         log_label_);
       auto state_connection = client->state_changed.connect([this] {
         check_status_changed();
@@ -540,7 +533,6 @@ private:
       }
     }
 
-    pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread_;
     std::string log_label_;
     pqrs::signal_slot::signal<void(const std::vector<uint8_t>&)> status_changed_;
     pqrs::signal_slot::scoped_connection status_connection_;
@@ -599,6 +591,5 @@ private:
     }
   }
 
-  pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread_;
   std::unordered_map<pqrs::unix_domain_stream::peer_id, std::unique_ptr<client_entry>> client_entries_;
 };

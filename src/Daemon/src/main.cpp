@@ -23,9 +23,6 @@ int main() {
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
 
   // If the CFRunLoop can no longer start properly, exit and let launchd restart it.
-  pqrs::cf::run_loop_thread::extra::initialize_shared_run_loop_thread(
-      pqrs::cf::run_loop_thread::failure_policy::exit,
-      pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
   pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
       pqrs::cf::run_loop_thread::failure_policy::exit);
 
@@ -41,7 +38,7 @@ int main() {
   // Create instances
   //
 
-  auto server = std::make_unique<virtual_hid_device_service_server>(pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread());
+  auto server = std::make_unique<virtual_hid_device_service_server>();
 
   //
   // Set signal handler
@@ -51,7 +48,6 @@ int main() {
     server = nullptr;
 
     pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
-    pqrs::cf::run_loop_thread::extra::terminate_shared_run_loop_thread();
     pqrs::dispatcher::extra::terminate_shared_dispatcher();
     exit(0);
   };

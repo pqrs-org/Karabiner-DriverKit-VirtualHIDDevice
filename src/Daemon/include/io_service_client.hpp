@@ -36,10 +36,8 @@ public:
   // Methods
 
   io_service_client(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher,
-                    pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread,
                     const std::string& log_label)
       : dispatcher_client(weak_dispatcher),
-        run_loop_thread_(run_loop_thread),
         log_label_(log_label) {
     dispatcher_client_constructor_exception_guard_.initialize();
   }
@@ -618,7 +616,6 @@ private:
                                      0);
   }
 
-  pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread_;
   std::string log_label_;
   std::string service_name_{"org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot"};
   std::unique_ptr<pqrs::osx::iokit_service_monitor> service_monitor_;
