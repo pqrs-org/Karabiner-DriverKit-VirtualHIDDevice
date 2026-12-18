@@ -21,10 +21,12 @@
 #include <type_traits>
 
 namespace pqrs::karabiner::driverkit::virtual_hid_device_service {
-class client final : public dispatcher::extra::dispatcher_client {
+class client final : public dispatcher::dispatcher_client {
 private:
+  friend struct client_test_access;
+
   // Keep the guard first so member initialization failures also detach.
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
   struct handlers final {
@@ -71,15 +73,16 @@ public:
   // Methods
 
   client()
-      : dispatcher_client() {
+      : dispatcher_client(dispatcher::extra::get_shared_dispatcher()) {
     dispatcher_client_constructor_exception_guard_.initialize();
   }
 
   ~client() override {
     detach_from_dispatcher([this] {
-      client_connection_.reset();
-      client_ = nullptr;
+      reset_transport();
     });
+    // Dispatcher cleanup is skipped if this client was already detached.
+    reset_transport();
   }
 
   void async_start() {
@@ -101,8 +104,7 @@ public:
       ++transport_generation_;
       connected_ = false;
       session_.reset();
-      client_connection_.reset();
-      client_ = nullptr;
+      reset_transport();
 
       clear_state();
     });
@@ -225,6 +227,11 @@ private:
     }
   }
 
+  void reset_transport() noexcept {
+    client_connection_.reset();
+    client_.reset();
+  }
+
   // This method is executed in the dispatcher thread.
   void create_client() {
     auto options = pqrs::unix_domain_stream::client_options(
@@ -238,9 +245,14 @@ private:
             .reconnect_interval = std::chrono::milliseconds(1000),
         });
 
-    client_ = std::make_unique<unix_domain_stream::client>(weak_dispatcher_,
-                                                           constants::get_server_socket_file_path(),
-                                                           options);
+    auto result = unix_domain_stream::client::make(weak_dispatcher_,
+                                                   constants::get_server_socket_file_path(),
+                                                   options);
+    if (!result) {
+      notify<&handlers::warning_reported>("failed to create unix domain stream client");
+      return;
+    }
+    client_ = std::move(*result);
 
     const auto generation = ++transport_generation_;
     client_connection_ = client_->connect({

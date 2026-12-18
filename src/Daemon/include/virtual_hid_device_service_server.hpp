@@ -12,14 +12,14 @@
 #include <unordered_map>
 #include <vector>
 
-class virtual_hid_device_service_server final : public pqrs::dispatcher::extra::dispatcher_client {
+class virtual_hid_device_service_server final : public pqrs::dispatcher::dispatcher_client {
 private:
   // Keep the guard first so member initialization failures also detach.
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
   virtual_hid_device_service_server(pqrs::not_null_shared_ptr_t<pqrs::cf::run_loop_thread> run_loop_thread)
-      : dispatcher_client(),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
         run_loop_thread_(run_loop_thread) {
     dispatcher_client_constructor_exception_guard_.initialize(
         [&] {
@@ -133,10 +133,16 @@ private:
             .socket_path_health_check_interval = std::chrono::milliseconds(3000),
         });
 
-    server_ = std::make_unique<pqrs::unix_domain_stream::server>(
+    auto result = pqrs::unix_domain_stream::server::make(
         weak_dispatcher_,
         pqrs::karabiner::driverkit::virtual_hid_device_service::constants::get_server_socket_file_path(),
         options);
+    if (!result) {
+      logger::get_logger()->error("virtual_hid_device_service_server: failed to create server");
+      start_create_server_retry_timer();
+      return;
+    }
+    server_ = std::move(*result);
 
     server_connection_ = server_->connect({
         .bound = [] {

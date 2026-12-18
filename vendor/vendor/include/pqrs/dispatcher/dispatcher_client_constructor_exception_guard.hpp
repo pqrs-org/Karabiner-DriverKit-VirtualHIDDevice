@@ -8,11 +8,11 @@
 #include <cstdlib>
 #include <utility>
 
-namespace pqrs::dispatcher::extra {
+namespace pqrs::dispatcher {
 
 // Declare this before all other members of a dispatcher client, and call
 // initialize() for an empty constructor body. If member initialization throws,
-// it detaches before the dispatcher_client base destructor checks for a missing detach.
+// it detaches before the client base destructor checks for a missing detach.
 // Use initialize for the constructor body so exceptions detach before member
 // destruction, including timer and debounced_task members that require their
 // owner to be detached. Declare these after all potentially throwing members:
@@ -24,23 +24,23 @@ namespace pqrs::dispatcher::extra {
 // Apply the same ordering rule to custom members whose destruction requires
 // their owner to be detached.
 //
-// A dispatcher_client held as a member needs its own detach; this guard only
+// A client held as a member needs its own detach; this guard only
 // detaches the owner. Use a child client that detaches in its own destructor and
 // handles its own construction failures. Declaration order alone cannot make
-// a directly held, attached dispatcher_client safe to destroy on an exception.
+// a directly held, attached client safe to destroy on an exception.
 //
 // Usage:
 //
 // #include <pqrs/dispatcher.hpp>
 // #include <stdexcept>
 //
-// class client final : public pqrs::dispatcher::extra::dispatcher_client {
+// class my_client final : public pqrs::dispatcher::dispatcher_client {
 // private:
 //   // Members initialize in declaration order. Keep the guard first.
-//   pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+//   pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 //
 // public:
-//   client(std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher, bool fail)
+//   my_client(std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher, bool fail)
 //       : dispatcher_client(dispatcher),
 //         timer_(*this),
 //         debounced_task_(*this) {
@@ -59,7 +59,7 @@ namespace pqrs::dispatcher::extra {
 //         });
 //   }
 //
-//   ~client() override {
+//   ~my_client() override {
 //     // Successful construction leaves detaching to the client's destructor.
 //     detach_from_dispatcher();
 //   }
@@ -138,4 +138,4 @@ private:
   dispatcher_client* client_;
   bool initialization_started_{false};
 };
-} // namespace pqrs::dispatcher::extra
+} // namespace pqrs::dispatcher

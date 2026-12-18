@@ -4,7 +4,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
-// `pqrs::dispatcher::object_id` can be used safely in a multi-threaded environment.
+// `pqrs::dispatcher::detail::object_id` can be used safely in a multi-threaded environment.
 
 #include <cstdint>
 #include <limits>
@@ -14,7 +14,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace pqrs::dispatcher {
+namespace pqrs::dispatcher::detail {
 class object_id final {
 public:
   object_id(const object_id&) = delete;
@@ -48,7 +48,7 @@ private:
       std::lock_guard<std::mutex> lock(mutex());
 
       if (set().size() >= std::numeric_limits<uint64_t>::max()) {
-        throw std::runtime_error("pqrs::dispatcher::object_id::manager::make_new_object_id fails to allocate new object_id.");
+        throw std::runtime_error("pqrs::dispatcher::detail::object_id::manager::make_new_object_id fails to allocate new object_id.");
       }
 
       while (true) {
@@ -109,4 +109,4 @@ inline std::ostream& operator<<(std::ostream& stream, const object_id& value) {
   stream << value.get();
   return stream;
 }
-} // namespace pqrs::dispatcher
+} // namespace pqrs::dispatcher::detail

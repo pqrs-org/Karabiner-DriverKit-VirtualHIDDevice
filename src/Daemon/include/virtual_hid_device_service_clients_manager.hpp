@@ -14,10 +14,10 @@
 #include <utility>
 #include <vector>
 
-class virtual_hid_device_service_clients_manager final : public pqrs::dispatcher::extra::dispatcher_client {
+class virtual_hid_device_service_clients_manager final : public pqrs::dispatcher::dispatcher_client {
 private:
   // Keep the guard first so member initialization failures also detach.
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
   pqrs::signal_slot::signal<void(pqrs::unix_domain_stream::peer_id, const std::vector<uint8_t>&)> status_changed;
@@ -217,10 +217,10 @@ public:
   }
 
 private:
-  class client_entry final : public pqrs::dispatcher::extra::dispatcher_client {
+  class client_entry final : public pqrs::dispatcher::dispatcher_client {
   private:
     // Keep the guard first so member initialization failures also detach.
-    pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+    pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
   public:
     client_entry(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher,

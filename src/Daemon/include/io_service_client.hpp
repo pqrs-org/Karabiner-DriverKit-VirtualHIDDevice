@@ -21,10 +21,10 @@
 #include <pqrs/signal_slot/signal.hpp>
 #include <vector>
 
-class io_service_client final : public pqrs::dispatcher::extra::dispatcher_client {
+class io_service_client final : public pqrs::dispatcher::dispatcher_client {
 private:
   // Keep the guard first so member initialization failures also detach.
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
   // Signals (invoked from the dispatcher thread)
@@ -121,9 +121,12 @@ public:
   void async_start() {
     enqueue_to_dispatcher([this] {
       if (auto matching_dictionary = pqrs::cf::adopt_cf_ptr(IOServiceNameMatching(service_name_.c_str()))) {
-        service_monitor_ = std::make_unique<pqrs::osx::iokit_service_monitor>(weak_dispatcher_,
-                                                                              run_loop_thread_,
-                                                                              *matching_dictionary);
+        service_monitor_ = pqrs::osx::iokit_service_monitor::make(weak_dispatcher_,
+                                                                  *matching_dictionary);
+        if (!service_monitor_) {
+          logger::get_logger()->error("{0} failed to create iokit_service_monitor", log_label_);
+          return;
+        }
 
         service_monitor_connection_ = service_monitor_->connect({
             .service_matched = [this](auto&& registry_entry_id, auto&& service_ptr) {

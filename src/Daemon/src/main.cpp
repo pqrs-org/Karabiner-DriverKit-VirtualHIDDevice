@@ -26,6 +26,8 @@ int main() {
   pqrs::cf::run_loop_thread::extra::initialize_shared_run_loop_thread(
       pqrs::cf::run_loop_thread::failure_policy::exit,
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
+  pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
+      pqrs::cf::run_loop_thread::failure_policy::exit);
 
   logger::set_async_rotating_logger("virtual_hid_device_service",
                                     "/var/log/karabiner/virtual_hid_device_service.log",
@@ -48,6 +50,7 @@ int main() {
   auto termination_handler = [&server] {
     server = nullptr;
 
+    pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
     pqrs::cf::run_loop_thread::extra::terminate_shared_run_loop_thread();
     pqrs::dispatcher::extra::terminate_shared_dispatcher();
     exit(0);
