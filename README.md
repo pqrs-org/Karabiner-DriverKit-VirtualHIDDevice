@@ -93,9 +93,8 @@ The primary focus of this document is on signing.
 ### System requirements
 
 - macOS 26+
-- Xcode 27+
+- Xcode 27.2+
 - Command Line Tools for Xcode
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 
 ### Obtain DriverKit entitlements
 
