@@ -10,15 +10,15 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
-      - name: brew install
-        run: brew install xcodegen
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
 
       # Regarding `make package`, the build fails because the Xcode environment on GitHub Actions is not set up for DriverKit builds.
       # Specifically, the following error occurs. Therefore, `make package` is not executed in CI.
@@ -43,6 +43,9 @@ jobs:
 
       - name: examples
         run: make -C examples
+
+      - name: daemon
+        run: make -C src/Daemon XCODEBUILD_FLAGS=CODE_SIGNING_ALLOWED=NO
 
       - name: tests
         run: make -C tests

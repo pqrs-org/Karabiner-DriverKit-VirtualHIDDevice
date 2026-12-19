@@ -1,15 +1,12 @@
 all:
-	$(MAKE) -C ../../vendor/vendor/src/spdlog-build
 	/usr/bin/python3 ../../scripts/update_version.py
-	xcodegen generate
-	xcodebuild -configuration Release -alltargets SYMROOT="$(CURDIR)/build"
+	xcodebuild -configuration Release -alltargets SYMROOT="$(CURDIR)/build" $(XCODEBUILD_FLAGS)
 
 clean:
-	rm -rf *.xcodeproj
 	rm -rf build
 
 xcode:
-	open *.xcodeproj
+	open Karabiner-VirtualHIDDevice-Daemon.xcodeproj
 
 codesign:
 	$(MAKE) -C .. codesign

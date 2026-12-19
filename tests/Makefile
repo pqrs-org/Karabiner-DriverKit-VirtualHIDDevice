@@ -1,14 +1,7 @@
 all:
-	@for d in `find * -type d`; do \
-		if [ -f "$$d/CMakeLists.txt" ]; then \
-			echo "[Test] $$d"; \
-			make -C $$d || exit 1; \
-		fi; \
-	done
+	$(MAKE) -C src/hid_report
+	$(MAKE) -C src/constructor_exception
 
 clean:
-	@for d in `find * -type d`; do \
-		if [ -f "$$d/CMakeLists.txt" ]; then \
-			make -C $$d clean; \
-		fi; \
-	done
+	$(MAKE) -C src/hid_report clean
+	$(MAKE) -C src/constructor_exception clean

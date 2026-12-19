@@ -53,12 +53,11 @@ This means that the software incorporating the client library must be run with r
     sudo '/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon'
     ```
 
-5.  In another terminal, build and run a client program to test the driver extension. Building the example requires Xcode and XcodeGen.
+5.  In another terminal, build and run a client program to test the driver extension. Building the example requires Xcode.
 
     ```shell
     git clone --depth 1 https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice.git
     cd Karabiner-DriverKit-VirtualHIDDevice/examples/virtual-hid-device-service-client
-    brew install xcodegen
     make
     make run
     ```

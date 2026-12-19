@@ -41,8 +41,12 @@ check-staple:
 	@xcrun stapler validate `find dist | sort -V | tail -n 1`
 
 .PHONY: format
-format: clang-format swift-format
+format: clang-format swift-format xcode-project-format
 	clang-format -i -- vendor/pqrs-vendor-lock.json
+
+.PHONY: xcode-project-format
+xcode-project-format:
+	find src examples tests -name build -prune -o -type f -name '*.xcproj' -print0 | xargs -0 -n 1 sh -c 'xcrun xcprojformatter --update "$$(dirname "$$0")"'
 
 clang-format:
 	git ls-files -z -- $(CLANG_FORMAT_FILES) | xargs -0 clang-format -i
