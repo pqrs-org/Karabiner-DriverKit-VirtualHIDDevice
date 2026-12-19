@@ -1,5 +1,20 @@
 # Changelog
 
+## Karabiner-DriverKit-VirtualHIDDevice 9.1.0
+
+- 📅 Release date
+    - Dec 19, 2026
+- ⚡️ Improvements
+    - Made C++ client and daemon cleanup more robust by explicitly releasing subscriptions and transports before destroying the members they may access.
+    - Updated service monitoring to use the shared run loop thread and handle monitor creation failures.
+    - Replaced XcodeGen and CMake projects with `.xcproj` projects for the apps, examples, and tests.
+    - Updated dependent vendor code:
+        - pqrs::dispatcher v4.1.0
+        - pqrs::osx::iokit_service_monitor v9.0.0
+        - pqrs::signal_slot v2.0.1
+        - pqrs::spdlog v6.0.0
+        - pqrs::unix_domain_stream v9.0.0
+
 ## Karabiner-DriverKit-VirtualHIDDevice 9.0.0
 
 - 📅 Release date
