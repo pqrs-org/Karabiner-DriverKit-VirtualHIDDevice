@@ -1,19 +1,24 @@
-#include <atomic>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_driver.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
 #include <pqrs/osx/autorelease_pool.hpp>
+#include <pthread.h>
 #include <thread>
 
-namespace {
-std::atomic<bool> exit_flag(false);
-}
-
 int main() {
-  std::signal(SIGINT, [](int) {
-    exit_flag = true;
-  });
+  // Worker threads inherit this mask. Handle SIGINT on the main thread so
+  // shutdown can safely disconnect callbacks and join the worker threads.
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  if (const auto error = pthread_sigmask(SIG_BLOCK, &signals, nullptr); error != 0) {
+    std::cerr << "pthread_sigmask failed: " << std::strerror(error) << std::endl;
+    return EXIT_FAILURE;
+  }
 
   // Needed before using `pqrs::karabiner::driverkit::virtual_hid_device_service::client`.
   pqrs::dispatcher::extra::initialize_shared_dispatcher(
@@ -237,8 +242,10 @@ int main() {
   std::cout << "pqrs::karabiner::driverkit::driver_version::embedded_driver_version: " << pqrs::karabiner::driverkit::driver_version::embedded_driver_version << std::endl;
   std::cout << "pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version: " << pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version << std::endl;
 
-  while (!exit_flag) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  int received_signal = 0;
+  const auto wait_error = sigwait(&signals, &received_signal);
+  if (wait_error != 0) {
+    std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
   }
 
   //
@@ -276,5 +283,5 @@ int main() {
   // Needed after using `pqrs::karabiner::driverkit::virtual_hid_device_service::client`.
   pqrs::dispatcher::extra::terminate_shared_dispatcher();
 
-  return 0;
+  return wait_error == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
