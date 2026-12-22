@@ -48,7 +48,6 @@ public:
         close_connection(matched_service->get_registry_entry_id());
       }
 
-      service_monitor_connection_.reset();
       service_monitor_ = nullptr;
     });
   }
@@ -120,51 +119,47 @@ public:
     enqueue_to_dispatcher([this] {
       if (auto matching_dictionary = pqrs::cf::adopt_cf_ptr(IOServiceNameMatching(service_name_.c_str()))) {
         service_monitor_ = pqrs::osx::iokit_service_monitor::make(weak_dispatcher_,
-                                                                  *matching_dictionary);
+                                                                  *matching_dictionary,
+                                                                  {
+                                                                      .service_matched = [this](auto&& registry_entry_id, auto&& service_ptr) {
+                                                                        logger::get_logger()->debug("{0} iokit_service_monitor::service_matched",
+                                                                                                    log_label_);
+
+                                                                        matched_services_.insert(registry_entry_id,
+                                                                                                 service_ptr);
+
+                                                                        open_connection();
+
+                                                                        enqueue_to_dispatcher([this] {
+                                                                          state_changed();
+                                                                        });
+                                                                      },
+                                                                      .service_terminated = [this](auto&& registry_entry_id) {
+                                                                        logger::get_logger()->debug("{0} iokit_service_monitor::service_terminated",
+                                                                                                    log_label_);
+
+                                                                        close_connection(registry_entry_id);
+
+                                                                        matched_services_.erase(registry_entry_id);
+
+                                                                        // If the alive connection is closed by `close_connection`,
+                                                                        // we attempt to connect to the next available service.
+                                                                        open_connection();
+
+                                                                        enqueue_to_dispatcher([this] {
+                                                                          state_changed();
+                                                                        });
+                                                                      },
+                                                                      .error_occurred = [this](auto&& message, auto&& kern_return) {
+                                                                        logger::get_logger()->error("{0} iokit_service_monitor {1} {2}",
+                                                                                                    log_label_,
+                                                                                                    message,
+                                                                                                    kern_return);
+                                                                      },
+                                                                  });
         if (!service_monitor_) {
           logger::get_logger()->error("{0} failed to create iokit_service_monitor", log_label_);
-          return;
         }
-
-        service_monitor_connection_ = service_monitor_->connect({
-            .service_matched = [this](auto&& registry_entry_id, auto&& service_ptr) {
-              logger::get_logger()->debug("{0} iokit_service_monitor::service_matched",
-                                          log_label_);
-
-              matched_services_.insert(registry_entry_id,
-                                       service_ptr);
-
-              open_connection();
-
-              enqueue_to_dispatcher([this] {
-                state_changed();
-              });
-            },
-            .service_terminated = [this](auto&& registry_entry_id) {
-              logger::get_logger()->debug("{0} iokit_service_monitor::service_terminated",
-                                          log_label_);
-
-              close_connection(registry_entry_id);
-
-              matched_services_.erase(registry_entry_id);
-
-              // If the alive connection is closed by `close_connection`,
-              // we attempt to connect to the next available service.
-              open_connection();
-
-              enqueue_to_dispatcher([this] {
-                state_changed();
-              });
-            },
-            .error_occurred = [this](auto&& message, auto&& kern_return) {
-              logger::get_logger()->error("{0} iokit_service_monitor {1} {2}",
-                                          log_label_,
-                                          message,
-                                          kern_return);
-            },
-        });
-
-        service_monitor_->async_start();
       }
     });
   }
@@ -619,7 +614,6 @@ private:
   std::string log_label_;
   std::string service_name_{"org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot"};
   std::unique_ptr<pqrs::osx::iokit_service_monitor> service_monitor_;
-  pqrs::signal_slot::scoped_connection service_monitor_connection_;
   matched_services matched_services_;
   pqrs::osx::iokit_object_ptr connection_;
 
