@@ -1,5 +1,19 @@
 # Changelog
 
+## Karabiner-DriverKit-VirtualHIDDevice 9.2.0
+
+- 📅 Release date
+    - Dec 25, 2026
+- ⚡️ Improvements
+    - Improved client and daemon connection handling and shutdown reliability.
+    - Improved driver service monitoring reliability.
+    - Updated dependent vendor code:
+        - asio 1.40.0
+        - pqrs::cf::run_loop_thread v5.0.0
+        - pqrs::dispatcher v4.2.0
+        - pqrs::osx::iokit_service_monitor v10.0.0
+        - pqrs::unix_domain_stream v10.0.0
+
 ## Karabiner-DriverKit-VirtualHIDDevice 9.1.0
 
 - 📅 Release date
