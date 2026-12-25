@@ -6,6 +6,7 @@
 
 #include "../types.hpp"
 #include "asio_helper.hpp"
+#include "async_operations.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -45,8 +46,9 @@ class send_submission_queue final {
   };
 
 public:
-  send_submission_queue(size_t max_count, size_t max_bytes)
-      : max_count_(max_count), max_bytes_(max_bytes) {}
+  send_submission_queue(size_t max_count, size_t max_bytes,
+                        not_null_shared_ptr_t<async_operations> operations = std::make_shared<async_operations>())
+      : max_count_(max_count), max_bytes_(max_bytes), operations_(std::move(operations)) {}
 
   [[nodiscard]] bool fits(size_t bytes) const noexcept {
     return bytes <= max_bytes_;
@@ -76,15 +78,16 @@ public:
     reservation reserved(usage_, data.size());
     auto payload = data;
     asio::post(io_context,
-               [reserved = std::move(reserved), data = std::move(payload), function = make_function()] mutable {
+               operations_->track([reserved = std::move(reserved), data = std::move(payload), function = make_function()] mutable {
                  function(data);
-               });
+               }));
     return submission_result::accepted;
   }
 
 private:
   const size_t max_count_;
   const size_t max_bytes_;
+  const not_null_shared_ptr_t<async_operations> operations_;
   const not_null_shared_ptr_t<usage> usage_ = std::make_shared<usage>();
 };
 

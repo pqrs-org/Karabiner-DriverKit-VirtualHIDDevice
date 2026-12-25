@@ -6,9 +6,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <pqrs/gsl.hpp>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -38,6 +40,8 @@ private:
 enum class make_error {
   invalid_options,
   empty_peer_verifier,
+  dispatcher_unavailable,
+  runtime_shutting_down,
 };
 
 // An accepted operation entered the local submission queue. Requests report
@@ -51,8 +55,12 @@ enum class submission_result {
 
   // Examples include a payload above the message or frame limit, a payload
   // too large for an empty submission queue, an unavailable server-side peer
-  // ID, or a reply whose original connection is unavailable or congested.
+  // ID, a transport stopped after a callback exception, or a reply whose
+  // original connection is unavailable or congested.
   permanent_failure,
+
+  // The current peer belongs to a different session; that session stays active.
+  session_mismatch,
 };
 
 using peer_id = uint64_t;
@@ -74,11 +82,10 @@ struct request_completion_context final {
   std::optional<session_id> ended_session;
 };
 
-using async_request_callback_with_context = std::function<void(const std::error_code&,
-                                                               std::shared_ptr<std::vector<uint8_t>>,
-                                                               request_completion_context)>;
-using async_request_callback = std::function<void(const std::error_code&,
-                                                  std::shared_ptr<std::vector<uint8_t>>)>;
+// Success carries an immutable, non-null payload; an empty vector is valid.
+using request_result = std::expected<not_null_shared_ptr_t<const std::vector<uint8_t>>, std::error_code>;
+using async_request_callback_with_context = std::function<void(request_result, request_completion_context)>;
+using async_request_callback = std::function<void(request_result)>;
 
 namespace impl {
 inline session_id make_session_id() noexcept {
@@ -90,8 +97,8 @@ inline async_request_callback_with_context with_context(async_request_callback c
   if (!callback) {
     return {};
   }
-  return [callback = std::move(callback)](const auto& error, auto data, request_completion_context) {
-    callback(error, std::move(data));
+  return [callback = std::move(callback)](request_result result, request_completion_context) {
+    callback(std::move(result));
   };
 }
 } // namespace impl

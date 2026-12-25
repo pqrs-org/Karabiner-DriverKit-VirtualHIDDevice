@@ -4,10 +4,13 @@
 #include "virtual_hid_device_service_clients_manager.hpp"
 #include <cstring>
 #include <filesystem>
+#include <future>
+#include <memory>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_driver.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
 #include <pqrs/unix_domain_stream.hpp>
+#include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -111,6 +114,22 @@ private:
   }
 
   void create_server() {
+    // Factory startup is automatic. Assign and subscribe on the dispatcher
+    // before any transport notification can run.
+    if (!dispatcher_thread()) {
+      auto task = std::make_shared<std::packaged_task<void()>>([this] {
+        create_server();
+      });
+      auto ready = task->get_future();
+      if (!enqueue_to_dispatcher([task] {
+            (*task)();
+          })) {
+        throw std::runtime_error("Dispatcher is unavailable while creating the server");
+      }
+      ready.get();
+      return;
+    }
+
     create_server_retry_timer_.stop();
 
     // Prepare socket directories.
@@ -131,10 +150,11 @@ private:
             .socket_path_health_check_interval = std::chrono::milliseconds(3000),
         });
 
-    auto result = pqrs::unix_domain_stream::server::make(
-        weak_dispatcher_,
-        pqrs::karabiner::driverkit::virtual_hid_device_service::constants::get_server_socket_file_path(),
-        options);
+    auto result = pqrs::unix_domain_stream::server::make({
+        .dispatcher = weak_dispatcher_,
+        .socket_file_path = pqrs::karabiner::driverkit::virtual_hid_device_service::constants::get_server_socket_file_path(),
+        .options = options,
+    });
     if (!result) {
       logger::get_logger()->error("virtual_hid_device_service_server: failed to create server");
       start_create_server_retry_timer();
@@ -153,10 +173,6 @@ private:
           // If the socket directory is deleted for any reason,
           // bind_failed will be triggered, so recreate the directory each time.
           if (!prepare_socket_directories()) {
-            if (server_) {
-              server_->async_stop();
-            }
-
             enqueue_to_dispatcher([this] {
               server_connection_.reset();
               server_ = nullptr;
@@ -194,13 +210,14 @@ private:
           // The service accepts client commands through request_received so it can reply.
           logger::get_logger()->debug("virtual_hid_device_service_server: ignored unsolicited message ({0})", peer_id);
         },
-        .request_received = [this](auto peer_id, auto request_id, auto&& buffer) {
+        .request_received = [this](auto target, auto&& buffer) {
+          const auto peer_id = target.peer();
           if (!sessions_.contains(peer_id)) {
             return;
           }
-          auto respond_empty = [this, peer_id, request_id] {
+          auto respond_empty = [this, target] {
             if (server_) {
-              respond(peer_id, request_id, {});
+              respond(target, {});
             }
           };
 
@@ -374,12 +391,10 @@ private:
           }
 
           if (server_) {
-            respond(peer_id, request_id, virtual_hid_device_service_clients_manager_->make_response(peer_id));
+            respond(target, virtual_hid_device_service_clients_manager_->make_response(peer_id));
           }
         },
     });
-
-    server_->async_start();
   }
 
   bool prepare_socket_directories() const {
@@ -396,12 +411,11 @@ private:
         std::chrono::milliseconds(1000));
   }
 
-  void respond(pqrs::unix_domain_stream::peer_id peer_id,
-               pqrs::unix_domain_stream::request_id request_id,
+  void respond(const pqrs::unix_domain_stream::server::request& target,
                const std::vector<uint8_t>& response) {
     if (server_) {
       // A rejected protocol reply can only be discarded. The session end is reported once.
-      static_cast<void>(server_->async_respond(peer_id, request_id, response));
+      static_cast<void>(server_->async_respond(target, response));
     }
   }
 
@@ -416,13 +430,14 @@ private:
     static_cast<void>(server_->async_request_with_context(
         peer_id,
         response,
-        [peer_id](const auto& error, auto&&, auto context) {
-          if (error && !context.ended_session) {
+        [peer_id](auto result, auto context) {
+          if (!result && !context.ended_session) {
             logger::get_logger()->debug("virtual_hid_device_service_server: status delivery failed ({0}): {1}",
                                         peer_id,
-                                        error.message());
+                                        result.error().message());
           }
-        }));
+        },
+        sessions_.at(peer_id)));
   }
 
   std::unique_ptr<virtual_hid_device_service_clients_manager> virtual_hid_device_service_clients_manager_;

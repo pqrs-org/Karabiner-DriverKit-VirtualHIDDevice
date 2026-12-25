@@ -18,15 +18,12 @@ namespace pqrs::unix_domain_stream::impl {
 //
 // Client/server notification lifetime:
 //
-// After `async_stop()` is processed on the dispatcher, queued lifecycle and data
-// notifications from the previous running session are discarded, including failures
-// and close notifications. Restarting does not revive those notifications.
-// `client::async_invalidate_connection()` similarly discards notifications from the
-// previous connection session while allowing a new connection to be established.
+// `client::async_invalidate_connection()` discards notifications from the previous
+// connection session while allowing a new connection to be established.
 //
 // Pending request callbacks still report their completion or cancellation while the
 // owner exists. Server peer cleanup remains keyed by peer ID, so a peer closed by
-// the server or its remote endpoint is reported at most once. Server stop or
+// the server or its remote endpoint is reported at most once. Server
 // destruction suppresses outstanding peer notifications. Destruction detaches the
 // owner from the dispatcher and cancels its remaining callbacks.
 //

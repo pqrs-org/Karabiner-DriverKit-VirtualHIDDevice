@@ -5,6 +5,7 @@
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
 #include <atomic>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -18,11 +19,21 @@ class handler_signal final {
   using notification = std::function<void(const Handlers&)>;
 
   struct publisher final {
-    signal_slot::signal<void(const notification&)> signal;
+    signal_slot::signal<void(const notification&, std::exception_ptr&)> signal;
+    std::function<void(std::exception_ptr)> on_exception;
     std::atomic_bool closed{false};
+    // emit() retains the publisher until signal delivery returns. Keeping this
+    // subscription here allows a constructor handler to destroy its owner
+    // without disconnecting its own active callback.
+    signal_slot::scoped_connection initial_subscription;
   };
 
 public:
+  explicit handler_signal(Handlers callbacks = {}, std::function<void(std::exception_ptr)> on_exception = {}) {
+    publisher_->on_exception = std::move(on_exception);
+    publisher_->initial_subscription = subscribe(std::weak_ptr<publisher>(publisher_), std::move(callbacks));
+  }
+
   [[nodiscard]] signal_slot::scoped_connection connect(const Handlers& callbacks) const {
     // A callable's copy constructor can destroy the public client or server.
     auto weak = std::weak_ptr<publisher>(get_publisher());
@@ -42,7 +53,15 @@ public:
           callback(args...);
         }
       };
-      state->signal(std::cref(invoke));
+      std::exception_ptr first_error;
+      state->signal(std::cref(invoke), first_error);
+      if (first_error) {
+        if (state->on_exception) {
+          state->on_exception(first_error);
+        } else {
+          std::rethrow_exception(first_error);
+        }
+      }
     }
   }
 
@@ -70,9 +89,15 @@ private:
 
     auto stored = std::make_shared<Handlers>(std::forward<Callbacks>(callbacks));
     if (auto state = weak.lock(); state && !state->closed.load()) {
-      return state->signal.connect([weak, stored = std::move(stored)](const notification& notify) {
+      return state->signal.connect([weak, stored = std::move(stored)](const notification& notify, std::exception_ptr& first_error) {
         if (auto state = weak.lock(); state && !state->closed.load()) {
-          notify(*stored);
+          try {
+            notify(*stored);
+          } catch (...) {
+            if (!first_error) {
+              first_error = std::current_exception();
+            }
+          }
         }
       });
     }

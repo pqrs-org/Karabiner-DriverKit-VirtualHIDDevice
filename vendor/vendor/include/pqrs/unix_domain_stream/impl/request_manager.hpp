@@ -6,6 +6,7 @@
 
 #include "../types.hpp"
 #include "asio_helper.hpp"
+#include "async_operations.hpp"
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -25,10 +26,12 @@ public:
 
   request_manager(asio::io_context& io_ctx,
                   dispatcher::dispatcher_client& dispatcher_client,
-                  size_t max_pending_count)
+                  size_t max_pending_count,
+                  not_null_shared_ptr_t<async_operations> operations = std::make_shared<async_operations>())
       : io_ctx_(io_ctx),
         dispatcher_client_(dispatcher_client),
-        max_pending_count_(max_pending_count) {
+        max_pending_count_(max_pending_count),
+        operations_(std::move(operations)) {
   }
 
   // Return the request ID to send, or complete with no_buffer_space at capacity.
@@ -54,12 +57,12 @@ public:
     auto id = ++next_request_id_;
     not_null_shared_ptr_t<asio::steady_timer> timer(std::make_shared<asio::steady_timer>(io_ctx_));
     timer->expires_at(deadline);
-    timer->async_wait([this, peer_id_value, id](const auto& error_code) {
+    timer->async_wait(operations_->track([this, peer_id_value, id](const auto& error_code) {
       // A successful timer completion may already be queued before cancellation.
       if (!error_code) {
         expire_request(peer_id_value, id);
       }
-    });
+    }));
 
     pending_requests_[peer_id_value].emplace(id, pending_request{
                                                      .callback = std::move(request_callback),
@@ -72,14 +75,14 @@ public:
 
   void complete(request_id id,
                 const asio::error_code& error_code,
-                std::shared_ptr<std::vector<uint8_t>> data) {
+                std::shared_ptr<const std::vector<uint8_t>> data) {
     complete_for_peer(std::nullopt, id, error_code, std::move(data));
   }
 
   void complete(peer_id peer_id_value,
                 request_id id,
                 const asio::error_code& error_code,
-                std::shared_ptr<std::vector<uint8_t>> data) {
+                std::shared_ptr<const std::vector<uint8_t>> data) {
     complete_for_peer(peer_id_value, id, error_code, std::move(data));
   }
 
@@ -107,7 +110,7 @@ public:
     // The borrowed response bytes are only usable after a successful reservation.
     if (auto reservation = reserve()) {
       complete_for_peer(peer_id_value, id, {},
-                        std::make_shared<std::vector<uint8_t>>(data.begin(), data.end()),
+                        std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end()),
                         std::move(reservation));
     }
   }
@@ -150,7 +153,7 @@ private:
   void complete_for_peer(std::optional<peer_id> peer_id_value,
                          request_id id,
                          const asio::error_code& error_code,
-                         std::shared_ptr<std::vector<uint8_t>> data,
+                         std::shared_ptr<const std::vector<uint8_t>> data,
                          std::shared_ptr<const void> reservation = {}) {
     if (auto node = take_request(peer_id_value, id); !node.empty()) {
       complete_request(std::move(node.mapped()), error_code, std::move(data), std::move(reservation));
@@ -183,7 +186,7 @@ private:
 
   void complete_request(pending_request request,
                         const asio::error_code& error_code,
-                        std::shared_ptr<std::vector<uint8_t>> data,
+                        std::shared_ptr<const std::vector<uint8_t>> data,
                         std::shared_ptr<const void> reservation = {},
                         request_completion_context context = {}) {
     request.timer->cancel();
@@ -192,19 +195,24 @@ private:
 
   void deliver(async_request_callback_with_context callback,
                const asio::error_code& error_code,
-               std::shared_ptr<std::vector<uint8_t>> data,
+               std::shared_ptr<const std::vector<uint8_t>> data,
                request_completion_context context = {},
                std::shared_ptr<const void> reservation = {}) {
     dispatcher_client_.enqueue_to_dispatcher(
         [callback = std::move(callback), error_code, data = std::move(data), context, reservation = std::move(reservation)] {
           static_cast<void>(reservation);
-          callback(error_code, data, context);
+          if (error_code) {
+            callback(std::unexpected(error_code), context);
+          } else {
+            callback(not_null_shared_ptr_t<const std::vector<uint8_t>>(std::move(data)), context);
+          }
         });
   }
 
   asio::io_context& io_ctx_;
   dispatcher::dispatcher_client& dispatcher_client_;
   const size_t max_pending_count_;
+  const not_null_shared_ptr_t<async_operations> operations_;
   request_id next_request_id_{0};
   // Nullopt is the client's bucket. Server requests are grouped by peer ID.
   std::unordered_map<std::optional<peer_id>, peer_requests> pending_requests_;

@@ -7,6 +7,7 @@
 #include "../options.hpp"
 #include "../types.hpp"
 #include "asio_helper.hpp"
+#include "async_operations.hpp"
 #include "handler_signal.hpp"
 #include "operation_deadline.hpp"
 #include "protocol.hpp"
@@ -76,8 +77,10 @@ public:
   peer(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
        asio::local::stream_protocol::socket socket,
        const common_options& options,
-       const not_null_shared_ptr_t<std::atomic_size_t>& total_pending_receive_count = std::make_shared<std::atomic_size_t>(0))
+       const not_null_shared_ptr_t<std::atomic_size_t>& total_pending_receive_count = std::make_shared<std::atomic_size_t>(0),
+       not_null_shared_ptr_t<async_operations> operations = std::make_shared<async_operations>())
       : dispatcher_client(weak_dispatcher),
+        operations_(std::move(operations)),
         socket_(std::move(socket)),
         options_(options),
         total_pending_receive_count_(total_pending_receive_count) {
@@ -106,19 +109,14 @@ public:
     return std::make_shared<receive_reservation>(pending_receive_count_, total_pending_receive_count_);
   }
 
-  void stop_notifications() noexcept {
-    notifications_.close();
-  }
-
   void async_start() {
-    asio::post(
-        socket_.get_executor(),
-        [self = shared_from_this()] {
-          self->start_ready_deadline();
-          self->start_heartbeat_timer();
-          self->refresh_heartbeat_deadline();
-          self->read_header();
-        });
+    asio::post(socket_.get_executor(),
+               operations_->track([self = shared_from_this()] {
+                 self->start_ready_deadline();
+                 self->start_heartbeat_timer();
+                 self->refresh_heartbeat_deadline();
+                 self->read_header();
+               }));
   }
 
   struct session_state final {
@@ -138,14 +136,13 @@ public:
   // The completion runs on the socket executor with the first close reason.
   void async_close(std::function<void(const asio::error_code&)> completion = nullptr,
                    const asio::error_code& reason = asio::error::connection_reset) {
-    asio::post(
-        socket_.get_executor(),
-        [self = shared_from_this(), completion = std::move(completion), reason] {
-          self->close(reason);
-          if (completion) {
-            completion(*self->close_reason_);
-          }
-        });
+    asio::post(socket_.get_executor(),
+               operations_->track([self = shared_from_this(), completion = std::move(completion), reason] {
+                 self->close(reason);
+                 if (completion) {
+                   completion(*self->close_reason_);
+                 }
+               }));
   }
 
   // Called on the socket executor.
@@ -169,9 +166,10 @@ public:
     }
 
     try {
-      asio::post(executor_, [self = shared_from_this()] {
-        self->handle_error(asio::error::no_buffer_space);
-      });
+      asio::post(executor_,
+                 operations_->track([self = shared_from_this()] {
+                   self->handle_error(asio::error::no_buffer_space);
+                 }));
     } catch (...) {
       send_queue_congested_ = false;
       throw;
@@ -184,6 +182,12 @@ public:
 
   [[nodiscard]] bool closed_on_executor() const noexcept {
     return closed_on_executor_.load();
+  }
+
+  // A health probe keeps its slot until the server removes the closed peer.
+  // Access only on the socket executor.
+  [[nodiscard]] bool is_health_check_peer() const noexcept {
+    return close_after_write_;
   }
 
   // Called on the socket executor by the client or server.
@@ -224,9 +228,10 @@ public:
   }
 
   void async_send_health_check() {
-    asio::post(socket_.get_executor(), [self = shared_from_this()] {
-      self->push_frame(protocol::make_health_check_frame);
-    });
+    asio::post(socket_.get_executor(),
+               operations_->track([self = shared_from_this()] {
+                 self->push_frame(protocol::make_health_check_frame);
+               }));
   }
 
 private:
@@ -254,11 +259,11 @@ private:
       notifications_;
   signal_slot::scoped_connection subscription_;
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void start_heartbeat_timer() {
     asio_helper::expires_after(heartbeat_timer_, normalize_scheduling_interval(options_.common_parameters.heartbeat_interval));
 
-    heartbeat_timer_.async_wait([self = shared_from_this()](const auto& error_code) {
+    heartbeat_timer_.async_wait(operations_->track([self = shared_from_this()](const auto& error_code) {
       if (!error_code &&
           self->socket_.is_open()) {
         self->push_frame(protocol::make_heartbeat_frame);
@@ -266,24 +271,24 @@ private:
           self->start_heartbeat_timer();
         }
       }
-    });
+    }));
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void refresh_heartbeat_deadline() {
     heartbeat_deadline_.start(options_.common_parameters.heartbeat_timeout, [self = shared_from_this()] {
       self->handle_error(asio::error::timed_out);
     });
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void start_ready_deadline() {
     ready_deadline_.start(std::chrono::milliseconds(100), [self = shared_from_this()] {
       self->ensure_ready();
     });
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void ensure_ready() {
     if (ready_) {
       return;
@@ -297,7 +302,7 @@ private:
     });
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void read_header() {
     if (!socket_.is_open()) {
       return;
@@ -305,152 +310,150 @@ private:
 
     start_read_deadline();
 
-    asio::async_read(
-        socket_,
-        asio::buffer(read_header_),
-        [self = shared_from_this()](auto&& error_code,
-                                    auto bytes_transferred) {
-          if (!self->socket_.is_open()) {
-            return;
-          }
-          self->read_deadline_.cancel();
+    asio::async_read(socket_,
+                     asio::buffer(read_header_),
+                     operations_->track([self = shared_from_this()](auto&& error_code,
+                                                                    auto bytes_transferred) {
+                       if (!self->socket_.is_open()) {
+                         return;
+                       }
+                       self->read_deadline_.cancel();
 
-          if (error_code) {
-            if (error_code == asio::error::eof &&
-                bytes_transferred == 0) {
-              self->close();
-              return;
-            }
+                       if (error_code) {
+                         if (error_code == asio::error::eof &&
+                             bytes_transferred == 0) {
+                           self->close();
+                           return;
+                         }
 
-            self->handle_error(error_code);
-            return;
-          }
+                         self->handle_error(error_code);
+                         return;
+                       }
 
-          if (bytes_transferred != protocol::header_size) {
-            self->handle_error(asio::error::message_size);
-            return;
-          }
+                       if (bytes_transferred != protocol::header_size) {
+                         self->handle_error(asio::error::message_size);
+                         return;
+                       }
 
-          const auto body_size = protocol::decode_uint32(self->read_header_);
-          const auto max_payload_size = self->options_.common_parameters.max_message_size;
-          if (body_size < protocol::type_size ||
-              (body_size > protocol::request_body_prefix_size && body_size - protocol::request_body_prefix_size > max_payload_size)) {
-            self->handle_error(asio::error::message_size);
-            return;
-          }
+                       const auto body_size = protocol::decode_uint32(self->read_header_);
+                       const auto max_payload_size = self->options_.common_parameters.max_message_size;
+                       if (body_size < protocol::type_size ||
+                           (body_size > protocol::request_body_prefix_size && body_size - protocol::request_body_prefix_size > max_payload_size)) {
+                         self->handle_error(asio::error::message_size);
+                         return;
+                       }
 
-          self->read_body_.resize(body_size);
-          self->read_body();
-        });
+                       self->read_body_.resize(body_size);
+                       self->read_body();
+                     }));
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void read_body() {
     start_read_deadline();
     reading_body_ = true;
 
-    asio::async_read(
-        socket_,
-        asio::buffer(read_body_),
-        [self = shared_from_this()](auto&& error_code,
-                                    auto bytes_transferred) {
-          self->reading_body_ = false;
-          if (!self->socket_.is_open()) {
-            std::vector<uint8_t>{}.swap(self->read_body_);
-            return;
-          }
-          self->read_deadline_.cancel();
+    asio::async_read(socket_,
+                     asio::buffer(read_body_),
+                     operations_->track([self = shared_from_this()](auto&& error_code,
+                                                                    auto bytes_transferred) {
+                       self->reading_body_ = false;
+                       if (!self->socket_.is_open()) {
+                         std::vector<uint8_t>{}.swap(self->read_body_);
+                         return;
+                       }
+                       self->read_deadline_.cancel();
 
-          if (error_code) {
-            self->handle_error(error_code);
-            return;
-          }
+                       if (error_code) {
+                         self->handle_error(error_code);
+                         return;
+                       }
 
-          if (bytes_transferred != self->read_body_.size()) {
-            self->handle_error(asio::error::message_size);
-            return;
-          }
+                       if (bytes_transferred != self->read_body_.size()) {
+                         self->handle_error(asio::error::message_size);
+                         return;
+                       }
 
-          const auto type = static_cast<protocol::message_type>(self->read_body_[0]);
-          const auto control_frame = type == protocol::message_type::heartbeat ||
-                                     type == protocol::message_type::health_check ||
-                                     type == protocol::message_type::health_check_response;
-          if (control_frame && self->read_body_.size() != protocol::type_size) {
-            self->handle_error(asio::error::message_size);
-            return;
-          }
+                       const auto type = static_cast<protocol::message_type>(self->read_body_[0]);
+                       const auto control_frame = type == protocol::message_type::heartbeat ||
+                                                  type == protocol::message_type::health_check ||
+                                                  type == protocol::message_type::health_check_response;
+                       if (control_frame && self->read_body_.size() != protocol::type_size) {
+                         self->handle_error(asio::error::message_size);
+                         return;
+                       }
 
-          self->refresh_heartbeat_deadline();
+                       self->refresh_heartbeat_deadline();
 
-          switch (type) {
-            case protocol::message_type::heartbeat:
-              break;
+                       switch (type) {
+                         case protocol::message_type::heartbeat:
+                           break;
 
-            case protocol::message_type::user_data: {
-              if (self->read_body_.size() - protocol::type_size > self->options_.common_parameters.max_message_size) {
-                self->handle_error(asio::error::message_size);
-                return;
-              }
+                         case protocol::message_type::user_data: {
+                           if (self->read_body_.size() - protocol::type_size > self->options_.common_parameters.max_message_size) {
+                             self->handle_error(asio::error::message_size);
+                             return;
+                           }
 
-              auto delivery = self->reserve_received_payload(protocol::type_size);
-              if (!delivery) {
-                return;
-              }
-              self->ensure_ready();
-              self->enqueue_to_dispatcher([p = self.get(), delivery = std::move(*delivery)] {
-                p->notifications_.emit(&handlers::received, delivery);
-              });
-              break;
-            }
+                           auto delivery = self->reserve_received_payload(protocol::type_size);
+                           if (!delivery) {
+                             return;
+                           }
+                           self->ensure_ready();
+                           self->enqueue_to_dispatcher([p = self.get(), delivery = std::move(*delivery)] {
+                             p->notifications_.emit(&handlers::received, delivery);
+                           });
+                           break;
+                         }
 
-            case protocol::message_type::request:
-            case protocol::message_type::response: {
-              if (self->read_body_.size() < protocol::request_body_prefix_size ||
-                  self->read_body_.size() - protocol::request_body_prefix_size > self->options_.common_parameters.max_message_size) {
-                self->handle_error(asio::error::message_size);
-                return;
-              }
+                         case protocol::message_type::request:
+                         case protocol::message_type::response: {
+                           if (self->read_body_.size() < protocol::request_body_prefix_size ||
+                               self->read_body_.size() - protocol::request_body_prefix_size > self->options_.common_parameters.max_message_size) {
+                             self->handle_error(asio::error::message_size);
+                             return;
+                           }
 
-              auto request_id = protocol::decode_uint64(self->read_body_, protocol::type_size);
-              if (type == protocol::message_type::request) {
-                auto delivery = self->reserve_received_payload(protocol::request_body_prefix_size);
-                if (!delivery) {
-                  return;
-                }
-                self->ensure_ready();
-                self->enqueue_to_dispatcher([p = self.get(), request_id, delivery = std::move(*delivery)] {
-                  p->notifications_.emit(&handlers::request_received, request_id, delivery);
-                });
-              } else {
-                self->ensure_ready();
-                auto data = std::span<const uint8_t>(self->read_body_).subspan(protocol::request_body_prefix_size);
-                self->notifications_.emit(&handlers::response_received, request_id, data);
-              }
-              break;
-            }
+                           auto request_id = protocol::decode_uint64(self->read_body_, protocol::type_size);
+                           if (type == protocol::message_type::request) {
+                             auto delivery = self->reserve_received_payload(protocol::request_body_prefix_size);
+                             if (!delivery) {
+                               return;
+                             }
+                             self->ensure_ready();
+                             self->enqueue_to_dispatcher([p = self.get(), request_id, delivery = std::move(*delivery)] {
+                               p->notifications_.emit(&handlers::request_received, request_id, delivery);
+                             });
+                           } else {
+                             self->ensure_ready();
+                             auto data = std::span<const uint8_t>(self->read_body_).subspan(protocol::request_body_prefix_size);
+                             self->notifications_.emit(&handlers::response_received, request_id, data);
+                           }
+                           break;
+                         }
 
-            case protocol::message_type::health_check:
-              if (self->ready_) {
-                self->handle_error(asio::error::operation_not_supported);
-              } else {
-                // The health probe remains internal even if its reply is delayed.
-                self->ready_deadline_.cancel();
-                self->close_after_write_ = true;
-                self->push_frame(protocol::make_health_check_response_frame);
-              }
-              return;
+                         case protocol::message_type::health_check:
+                           if (self->ready_) {
+                             self->handle_error(asio::error::operation_not_supported);
+                           } else {
+                             // The health probe remains internal even if its reply is delayed.
+                             self->ready_deadline_.cancel();
+                             self->close_after_write_ = true;
+                             self->push_frame(protocol::make_health_check_response_frame);
+                           }
+                           return;
 
-            case protocol::message_type::health_check_response:
-              self->notifications_.emit(&handlers::health_check_response_received);
-              break;
+                         case protocol::message_type::health_check_response:
+                           self->notifications_.emit(&handlers::health_check_response_received);
+                           break;
 
-            default:
-              self->handle_error(asio::error::invalid_argument);
-              return;
-          }
+                         default:
+                           self->handle_error(asio::error::invalid_argument);
+                           return;
+                       }
 
-          self->read_header();
-        });
+                       self->read_header();
+                     }));
   }
 
   [[nodiscard]] std::optional<received_payload> reserve_received_payload(size_t offset) {
@@ -465,14 +468,14 @@ private:
     };
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void start_read_deadline() {
     read_deadline_.start(options_.common_parameters.read_timeout, [self = shared_from_this()] {
       self->handle_error(asio::error::timed_out);
     });
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   template <typename MakeFrame>
   void push_frame(MakeFrame make_frame,
                   size_t payload_size = 0,
@@ -493,7 +496,7 @@ private:
     write();
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void write() {
     if (!socket_.is_open() || writing_frame_) {
       return;
@@ -517,34 +520,31 @@ private:
       self->handle_error(asio::error::timed_out);
     });
 
-    asio::async_write(
-        socket_,
-        asio::buffer(*writing_frame_),
-        [self = shared_from_this()](auto&& error_code,
-                                    auto) {
-          self->write_deadline_.cancel();
-          self->writing_frame_.reset();
+    asio::async_write(socket_,
+                      asio::buffer(*writing_frame_),
+                      operations_->track([self = shared_from_this()](auto&& error_code,
+                                                                     auto) {
+                        self->write_deadline_.cancel();
+                        self->writing_frame_.reset();
 
-          if (error_code) {
-            self->handle_error(error_code);
-            return;
-          }
+                        if (error_code) {
+                          self->handle_error(error_code);
+                          return;
+                        }
 
-          self->write();
-        });
+                        self->write();
+                      }));
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void close(const asio::error_code& request_error = asio::error::connection_reset) {
     const auto socket_was_open = socket_.is_open();
     if (!close_reason_) {
       close_reason_ = request_error;
     }
 
-    // Cancel the timers even if the socket has already been closed.
-    // Otherwise, the io_context can remain alive until a timer such as the
-    // heartbeat deadline expires, causing client/server destruction to block
-    // while joining the io_context thread.
+    // Cancel timers even if the socket was already closed, so synchronous
+    // shutdown can drain their completion handlers without waiting for expiry.
     close_socket();
 
     if (socket_was_open) {
@@ -555,7 +555,7 @@ private:
     }
   }
 
-  // This method is executed in `io_ctx_thread_`.
+  // Called on the socket executor.
   void close_socket() {
     closed_on_executor_ = true;
 
@@ -576,6 +576,7 @@ private:
     }
   }
 
+  const not_null_shared_ptr_t<async_operations> operations_;
   const not_null_shared_ptr_t<session_state> session_{std::make_shared<session_state>()};
   asio::local::stream_protocol::socket socket_;
   common_options options_;
@@ -586,11 +587,11 @@ private:
   std::optional<asio::error_code> close_reason_;
   bool ready_{false};
   bool close_after_write_{false};
-  operation_deadline ready_deadline_{socket_.get_executor()};
+  operation_deadline ready_deadline_{socket_.get_executor(), operations_};
   asio::steady_timer heartbeat_timer_{socket_.get_executor()};
-  operation_deadline heartbeat_deadline_{socket_.get_executor()};
-  operation_deadline read_deadline_{socket_.get_executor()};
-  operation_deadline write_deadline_{socket_.get_executor()};
+  operation_deadline heartbeat_deadline_{socket_.get_executor(), operations_};
+  operation_deadline read_deadline_{socket_.get_executor(), operations_};
+  operation_deadline write_deadline_{socket_.get_executor(), operations_};
   std::array<uint8_t, protocol::header_size> read_header_;
   std::vector<uint8_t> read_body_;
   bool reading_body_{false};

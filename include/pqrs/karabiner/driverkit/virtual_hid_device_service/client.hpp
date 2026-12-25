@@ -88,10 +88,6 @@ public:
       }
 
       create_client();
-
-      if (client_) {
-        client_->async_start();
-      }
     });
   }
 
@@ -241,9 +237,11 @@ private:
             .reconnect_interval = std::chrono::milliseconds(1000),
         });
 
-    auto result = unix_domain_stream::client::make(weak_dispatcher_,
-                                                   constants::get_server_socket_file_path(),
-                                                   options);
+    auto result = unix_domain_stream::client::make({
+        .dispatcher = weak_dispatcher_,
+        .socket_file_path = constants::get_server_socket_file_path(),
+        .options = options,
+    });
     if (!result) {
       notify<&handlers::warning_reported>("failed to create unix domain stream client");
       return;
@@ -383,27 +381,25 @@ private:
       if (client_) {
         const auto result = client_->async_request_with_context(
             *request_buffer,
-            [this, generation = transport_generation_, session = session_, error_handling](auto&& error_code, auto&& response_buffer, auto context) {
+            [this, generation = transport_generation_, session = session_, error_handling](auto result, auto context) {
               // session_ended reports this connection failure once.
               if (context.ended_session) {
                 return;
               }
-              enqueue_to_dispatcher([this, generation, session, error_code, response_buffer, error_handling] {
+              enqueue_to_dispatcher([this, generation, session, result = std::move(result), error_handling] {
                 if (transport_generation_ != generation || (session && session_ != session)) {
                   return;
                 }
-                if (error_code) {
+                if (!result) {
                   if (error_handling == request_error_handling::discard) {
                     return;
                   }
 
-                  notify<&handlers::error_occurred>(error_code);
+                  notify<&handlers::error_occurred>(result.error());
                   return;
                 }
 
-                if (response_buffer) {
-                  handle_message(std::shared_ptr<const std::vector<uint8_t>>(response_buffer));
-                }
+                handle_message(result->get());
               });
             });
         if (result == unix_domain_stream::submission_result::retryable && session_) {

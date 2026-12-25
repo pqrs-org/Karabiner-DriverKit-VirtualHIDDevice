@@ -6,12 +6,21 @@
 
 #include <asio.hpp>
 #include <cerrno>
+#include <cstdlib>
 #include <filesystem>
+#include <memory>
+#include <mutex>
+#include <pqrs/gsl.hpp>
 #include <sys/stat.h>
 #include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+
+namespace pqrs::unix_domain_stream {
+class client;
+class server;
+} // namespace pqrs::unix_domain_stream
 
 namespace pqrs::unix_domain_stream::impl {
 
@@ -20,13 +29,16 @@ class runtime_test_access;
 class server_state;
 
 // The process-wide runtime owns the shared I/O executor and socket file path
-// generations. Its single worker keeps those operations serialized and lets
-// client and server destruction finish without joining an I/O thread.
+// generations. States retain it until their I/O and peers have drained.
+// The final owner joins the shared worker outside the I/O thread.
 class runtime final {
 public:
   runtime(const runtime&) = delete;
 
 private:
+  friend class pqrs::unix_domain_stream::client;
+  friend class pqrs::unix_domain_stream::server;
+  friend class state_test_access;
   friend class client_state;
   friend class runtime_test_access;
   friend class server_state;
@@ -43,7 +55,7 @@ private:
     ino_t inode;
   };
 
-  [[nodiscard]] static std::error_code set_socket_file_path_owner(
+  [[nodiscard]] std::error_code set_socket_file_path_owner(
       const std::filesystem::path& resolved_socket_file_path,
       const server_state* owner) {
     struct stat status{};
@@ -53,23 +65,23 @@ private:
     if (!S_ISSOCK(status.st_mode)) {
       return asio::error::address_in_use;
     }
-    get_instance().socket_file_path_owners_[resolved_socket_file_path] = {
+    socket_file_path_owners_[resolved_socket_file_path] = {
         owner, status.st_dev, status.st_ino};
     return {};
   }
 
-  [[nodiscard]] static std::error_code remove_socket_file_path(const std::filesystem::path& socket_file_path,
-                                                               const std::filesystem::path& resolved_socket_file_path) {
+  [[nodiscard]] std::error_code remove_socket_file_path(const std::filesystem::path& socket_file_path,
+                                                        const std::filesystem::path& resolved_socket_file_path) {
     auto error_code = remove_socket_file(socket_file_path);
     if (!error_code) {
-      get_instance().socket_file_path_owners_.erase(resolved_socket_file_path);
+      socket_file_path_owners_.erase(resolved_socket_file_path);
     }
     return error_code;
   }
 
-  static void remove_socket_file_path_if_owned(const std::filesystem::path& resolved_socket_file_path,
-                                               const server_state* owner) {
-    auto& owners = get_instance().socket_file_path_owners_;
+  void remove_socket_file_path_if_owned(const std::filesystem::path& resolved_socket_file_path,
+                                        const server_state* owner) {
+    auto& owners = socket_file_path_owners_;
 
     if (auto it = owners.find(resolved_socket_file_path);
         it != std::end(owners) &&
@@ -120,13 +132,56 @@ private:
   }
 
   [[nodiscard]] static runtime& get_instance() {
-    static runtime instance;
-    return instance;
+    return *get_shared_instance();
+  }
+
+  struct registry final {
+    std::mutex mutex;
+    std::shared_ptr<runtime> instance;
+    bool shutting_down{false};
+  };
+
+  struct static_owner final {
+    registry& state;
+
+    ~static_owner() {
+      std::shared_ptr<runtime> retiring;
+      {
+        std::lock_guard lock(state.mutex);
+        state.shutting_down = true;
+        retiring.swap(state.instance);
+      }
+      // Joining may wait for work that calls a factory. Reject that work
+      // without holding the registry mutex while the worker drains.
+    }
+  };
+
+  // The registry survives static destruction so late factories can safely
+  // reject creation. Only this small bookkeeping object has process lifetime;
+  // static_owner releases the runtime, and states retain it through teardown.
+  // Never capture runtime ownership in an I/O handler or store it in a peer.
+  [[nodiscard]] static std::shared_ptr<runtime> get_shared_instance() {
+    static auto* const state = new registry;
+    std::lock_guard lock(state->mutex);
+    if (state->shutting_down) {
+      return {};
+    }
+    static const static_owner owner{*state};
+    if (!state->instance) {
+      state->instance = std::shared_ptr<runtime>(
+          new runtime, [](runtime* value) {
+            delete value;
+          });
+    }
+    return state->instance;
   }
 
   runtime() = default;
 
   ~runtime() {
+    if (io_context_.get_executor().running_in_this_thread()) {
+      std::abort();
+    }
     work_guard_.reset();
 
     if (thread_.joinable()) {

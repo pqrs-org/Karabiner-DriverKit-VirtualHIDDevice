@@ -7,8 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <limits>
+#include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -74,11 +75,12 @@ inline void encode_uint64(std::array<uint8_t, request_id_size>& output,
          static_cast<uint64_t>(input[offset + 7]);
 }
 
+// All frames share a length header and type byte. Request and response frames
+// also carry a request ID before their payload.
 [[nodiscard]] inline std::vector<uint8_t> make_frame(message_type type,
-                                                     const uint8_t* data,
-                                                     size_t size) {
-  auto body_size = type_size + size;
-
+                                                     std::span<const uint8_t> data = {},
+                                                     std::optional<uint64_t> request_id = std::nullopt) {
+  const auto body_size = type_size + (request_id ? request_id_size : 0) + data.size();
   std::array<uint8_t, header_size> header;
   encode_uint32(header, static_cast<uint32_t>(body_size));
 
@@ -86,71 +88,41 @@ inline void encode_uint64(std::array<uint8_t, request_id_size>& output,
   frame.reserve(header_size + body_size);
   frame.insert(frame.end(), header.begin(), header.end());
   frame.push_back(std::to_underlying(type));
-
-  if (data && size > 0) {
-    frame.insert(frame.end(), data, data + size);
+  if (request_id) {
+    std::array<uint8_t, request_id_size> encoded_request_id;
+    encode_uint64(encoded_request_id, *request_id);
+    frame.insert(frame.end(), encoded_request_id.begin(), encoded_request_id.end());
   }
-
+  if (!data.empty()) {
+    frame.insert(frame.end(), data.begin(), data.end());
+  }
   return frame;
 }
 
 [[nodiscard]] inline std::vector<uint8_t> make_user_data_frame(const std::vector<uint8_t>& data) {
-  return make_frame(message_type::user_data,
-                    data.data(),
-                    data.size());
-}
-
-[[nodiscard]] inline std::vector<uint8_t> make_request_response_frame(message_type type,
-                                                                      uint64_t request_id,
-                                                                      const std::vector<uint8_t>& data) {
-  auto body_size = request_body_prefix_size + data.size();
-
-  std::array<uint8_t, header_size> header;
-  encode_uint32(header, static_cast<uint32_t>(body_size));
-
-  std::array<uint8_t, request_id_size> encoded_request_id;
-  encode_uint64(encoded_request_id, request_id);
-
-  std::vector<uint8_t> frame;
-  frame.reserve(header_size + body_size);
-  frame.insert(frame.end(), header.begin(), header.end());
-  frame.push_back(std::to_underlying(type));
-  frame.insert(frame.end(), encoded_request_id.begin(), encoded_request_id.end());
-  frame.insert(frame.end(), data.begin(), data.end());
-
-  return frame;
+  return make_frame(message_type::user_data, data);
 }
 
 [[nodiscard]] inline std::vector<uint8_t> make_request_frame(uint64_t request_id,
                                                              const std::vector<uint8_t>& data) {
-  return make_request_response_frame(message_type::request,
-                                     request_id,
-                                     data);
+  return make_frame(message_type::request, data, request_id);
 }
 
 [[nodiscard]] inline std::vector<uint8_t> make_response_frame(uint64_t request_id,
                                                               const std::vector<uint8_t>& data) {
-  return make_request_response_frame(message_type::response,
-                                     request_id,
-                                     data);
+  return make_frame(message_type::response, data, request_id);
 }
 
 [[nodiscard]] inline std::vector<uint8_t> make_heartbeat_frame() {
-  return make_frame(message_type::heartbeat,
-                    nullptr,
-                    0);
+  return make_frame(message_type::heartbeat);
 }
 
 [[nodiscard]] inline std::vector<uint8_t> make_health_check_frame() {
-  return make_frame(message_type::health_check,
-                    nullptr,
-                    0);
+  return make_frame(message_type::health_check);
 }
 
 [[nodiscard]] inline std::vector<uint8_t> make_health_check_response_frame() {
-  return make_frame(message_type::health_check_response,
-                    nullptr,
-                    0);
+  return make_frame(message_type::health_check_response);
 }
 
 } // namespace pqrs::unix_domain_stream::impl::protocol

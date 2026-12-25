@@ -125,6 +125,14 @@ struct server_options final : public common_options {
 
     // Maximum time allowed for one socket path health check. Must be positive.
     std::chrono::milliseconds socket_path_health_check_timeout{1000};
+
+    // Maximum peer connections, including peers awaiting verification.
+    // New connections at capacity are closed; existing peers stay usable.
+    // Internal socket-path probes also use a slot and are deferred at capacity.
+    // When a probe is in progress, one additional accepted socket can wait for
+    // a slot instead of being repeatedly rejected in step with the probe.
+    // Must be positive.
+    size_t max_peer_count{1024};
   };
 
   server_options() = default;
@@ -134,6 +142,7 @@ struct server_options final : public common_options {
 
   [[nodiscard]] bool validate() const noexcept {
     return common_options::validate() &&
+           server_parameters.max_peer_count > 0 &&
            server_parameters.socket_path_health_check_timeout.count() > 0;
   }
 
