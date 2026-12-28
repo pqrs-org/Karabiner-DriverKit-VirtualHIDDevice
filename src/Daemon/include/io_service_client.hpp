@@ -19,6 +19,7 @@
 #include <pqrs/osx/iokit_return.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
 #include <pqrs/signal_slot/signal.hpp>
+#include <utility>
 #include <vector>
 
 class io_service_client final : public pqrs::dispatcher::dispatcher_client {
@@ -118,47 +119,54 @@ public:
   void async_start() {
     enqueue_to_dispatcher([this] {
       if (auto matching_dictionary = pqrs::cf::adopt_cf_ptr(IOServiceNameMatching(service_name_.c_str()))) {
-        service_monitor_ = pqrs::osx::iokit_service_monitor::make(weak_dispatcher_,
-                                                                  *matching_dictionary,
-                                                                  {
-                                                                      .service_matched = [this](auto&& registry_entry_id, auto&& service_ptr) {
-                                                                        logger::get_logger()->debug("{0} iokit_service_monitor::service_matched",
-                                                                                                    log_label_);
+        auto result = pqrs::osx::iokit_service_monitor::make({
+            .dispatcher = weak_dispatcher_,
+            .matching_dictionary = *matching_dictionary,
+            .handlers = {
+                .service_matched = [this](auto&& registry_entry_id, auto&& service_ptr) {
+                  logger::get_logger()->debug("{0} iokit_service_monitor::service_matched",
+                                              log_label_);
 
-                                                                        matched_services_.insert(registry_entry_id,
-                                                                                                 service_ptr);
+                  matched_services_.insert(registry_entry_id,
+                                           service_ptr);
 
-                                                                        open_connection();
+                  open_connection();
 
-                                                                        enqueue_to_dispatcher([this] {
-                                                                          state_changed();
-                                                                        });
-                                                                      },
-                                                                      .service_terminated = [this](auto&& registry_entry_id) {
-                                                                        logger::get_logger()->debug("{0} iokit_service_monitor::service_terminated",
-                                                                                                    log_label_);
+                  enqueue_to_dispatcher([this] {
+                    state_changed();
+                  });
+                },
+                .service_terminated = [this](auto&& registry_entry_id) {
+                  logger::get_logger()->debug("{0} iokit_service_monitor::service_terminated",
+                                              log_label_);
 
-                                                                        close_connection(registry_entry_id);
+                  close_connection(registry_entry_id);
 
-                                                                        matched_services_.erase(registry_entry_id);
+                  matched_services_.erase(registry_entry_id);
 
-                                                                        // If the alive connection is closed by `close_connection`,
-                                                                        // we attempt to connect to the next available service.
-                                                                        open_connection();
+                  // If the alive connection is closed by `close_connection`,
+                  // we attempt to connect to the next available service.
+                  open_connection();
 
-                                                                        enqueue_to_dispatcher([this] {
-                                                                          state_changed();
-                                                                        });
-                                                                      },
-                                                                      .error_occurred = [this](auto&& message, auto&& kern_return) {
-                                                                        logger::get_logger()->error("{0} iokit_service_monitor {1} {2}",
-                                                                                                    log_label_,
-                                                                                                    message,
-                                                                                                    kern_return);
-                                                                      },
-                                                                  });
-        if (!service_monitor_) {
-          logger::get_logger()->error("{0} failed to create iokit_service_monitor", log_label_);
+                  enqueue_to_dispatcher([this] {
+                    state_changed();
+                  });
+                },
+                .error_occurred = [this](auto&& message, auto&& kern_return) {
+                  logger::get_logger()->error("{0} iokit_service_monitor {1} {2}",
+                                              log_label_,
+                                              message,
+                                              kern_return);
+                },
+            },
+        });
+        if (result) {
+          service_monitor_ = std::move(*result);
+        } else {
+          service_monitor_.reset();
+          logger::get_logger()->error("{0} failed to create iokit_service_monitor: {1}",
+                                      log_label_,
+                                      pqrs::osx::iokit_service_monitor::make_error_message(result.error()));
         }
       }
     });

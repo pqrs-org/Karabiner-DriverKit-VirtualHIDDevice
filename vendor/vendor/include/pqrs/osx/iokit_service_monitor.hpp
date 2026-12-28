@@ -1,6 +1,6 @@
 #pragma once
 
-// pqrs::osx::iokit_service_monitor v10.0.0
+// pqrs::osx::iokit_service_monitor v12.0.0
 
 // (C) Copyright Takayama Fumihiko 2018.
 // Distributed under the Boost Software License, Version 1.0.
@@ -8,6 +8,7 @@
 
 // `pqrs::osx::iokit_service_monitor` can be used safely in a multi-threaded environment.
 
+#include <expected>
 #include <functional>
 #include <memory>
 #include <pqrs/cf/run_loop_thread.hpp>
@@ -18,6 +19,7 @@
 #include <pqrs/osx/iokit_service_monitor/impl/shared_run_loop_thread.hpp>
 #include <pqrs/osx/iokit_types.hpp>
 #include <pqrs/osx/kern_return.hpp>
+#include <string_view>
 #include <vector>
 
 namespace pqrs::osx {
@@ -35,6 +37,33 @@ public:
     error_handler error_occurred{};
   };
 
+  enum class make_error {
+    invalid_matching_dictionary,
+    matching_dictionary_copy_failed,
+    dispatcher_unavailable,
+    shared_run_loop_unavailable,
+  };
+
+  [[nodiscard]] static std::string_view make_error_message(make_error error) noexcept {
+    switch (error) {
+      case make_error::invalid_matching_dictionary:
+        return "Invalid IOKit matching dictionary";
+      case make_error::matching_dictionary_copy_failed:
+        return "Failed to copy IOKit matching dictionary";
+      case make_error::dispatcher_unavailable:
+        return "Dispatcher is unavailable";
+      case make_error::shared_run_loop_unavailable:
+        return "Shared IOKit service run loop is unavailable";
+    }
+    return "Unknown IOKit factory error";
+  }
+
+  struct make_parameters final {
+    std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+    CFDictionaryRef _Nullable matching_dictionary{nullptr};
+    iokit_service_monitor::handlers handlers{};
+  };
+
   iokit_service_monitor(const iokit_service_monitor&) = delete;
 
   // Initialize once before creating monitors, then terminate after all monitors
@@ -47,16 +76,13 @@ public:
 
   // Take an immutable copy of the matching criteria and install handlers before
   // requesting notification registration. Failed native setup is retried on the
-  // shared run loop. Return nullptr if the run loop or dispatcher is unavailable,
-  // or the dictionary is null, invalid, or cannot be copied.
+  // shared run loop. Return an unexpected make_error if the run loop or dispatcher
+  // is unavailable, or the dictionary is null, invalid, or cannot be copied.
   // Standard C++ allocation failures can still throw.
   // These handlers belong to the monitor and run on the dispatcher. If one
   // throws, the exception reaches the dispatcher's execution wrapper.
   // Callbacks may begin before make returns.
-  [[nodiscard]] static std::unique_ptr<iokit_service_monitor> make(
-      std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-      CFDictionaryRef _Nullable matching_dictionary,
-      handlers callbacks);
+  [[nodiscard]] static std::expected<std::unique_ptr<iokit_service_monitor>, make_error> make(make_parameters parameters);
 
   // Destruction marks delivery inactive, waits for native cleanup on the run
   // loop, then detaches before destroying handlers and other client
@@ -69,10 +95,8 @@ public:
 private:
   struct run_loop_state;
 
-  iokit_service_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
-                        detail::iokit_service_monitor_shared_run_loop_thread::lease run_loop_lease,
-                        cf::cf_ptr<CFDictionaryRef> matching_dictionary,
-                        handlers callbacks);
+  iokit_service_monitor(std::unique_ptr<dispatcher_state> dispatcher_state,
+                        std::unique_ptr<run_loop_state> run_loop_state) noexcept;
 
   [[nodiscard]] static std::vector<iokit_registry_entry> make_services(const iokit_iterator& iterator);
 

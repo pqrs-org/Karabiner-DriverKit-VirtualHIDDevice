@@ -12,7 +12,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
-#include <variant>
 
 namespace pqrs::osx {
 struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_client {
@@ -76,19 +75,35 @@ struct iokit_service_monitor::dispatcher_state final : dispatcher::dispatcher_cl
                               iokit_registry_entry service,
                               std::exception_ptr* _Nullable scan_callback_error = nullptr) {
     if (consecutive_scan_misses_.insert_or_assign(registry_entry_id, 0).second) {
-      deliver_notification(matched_event{registry_entry_id, service.get()}, scan_callback_error);
+      deliver_notification([&](const auto& callbacks) {
+        if (callbacks.service_matched) {
+          callbacks.service_matched(registry_entry_id, service.get());
+        }
+      },
+                           scan_callback_error);
     }
   }
 
   void invoke_service_terminated(iokit_registry_entry_id::value_t registry_entry_id,
                                  std::exception_ptr* _Nullable scan_callback_error = nullptr) {
     if (consecutive_scan_misses_.erase(registry_entry_id)) {
-      deliver_notification(terminated_event{registry_entry_id}, scan_callback_error);
+      deliver_notification([&](const auto& callbacks) {
+        if (callbacks.service_terminated) {
+          callbacks.service_terminated(registry_entry_id);
+        }
+      },
+                           scan_callback_error);
     }
   }
 
-  void report_error(const std::string& message, kern_return result) {
-    deliver_notification(error_event{message, result});
+  void report_error(const std::string& message, kern_return result,
+                    std::exception_ptr* _Nullable scan_callback_error = nullptr) {
+    deliver_notification([&](const auto& callbacks) {
+      if (callbacks.error_occurred) {
+        callbacks.error_occurred(message, result);
+      }
+    },
+                         scan_callback_error);
   }
 
   std::atomic<bool> active_{true};
@@ -108,49 +123,12 @@ private:
     inline static thread_local notification_scope* _Nullable current_{nullptr};
   };
 
-  // Delivery is synchronous, so payload references can borrow from the emitter.
-  struct matched_event final {
-    iokit_registry_entry_id::value_t id;
-    const iokit_object_ptr& service;
-
-    void deliver(const handlers& callbacks) const {
-      if (callbacks.service_matched) {
-        callbacks.service_matched(id, service);
-      }
-    }
-  };
-
-  struct terminated_event final {
-    iokit_registry_entry_id::value_t id;
-
-    void deliver(const handlers& callbacks) const {
-      if (callbacks.service_terminated) {
-        callbacks.service_terminated(id);
-      }
-    }
-  };
-
-  struct error_event final {
-    const std::string& message;
-    kern_return result;
-
-    void deliver(const handlers& callbacks) const {
-      if (callbacks.error_occurred) {
-        callbacks.error_occurred(message, result);
-      }
-    }
-  };
-
-  using notification = std::variant<matched_event, terminated_event, error_event>;
-
-  void deliver_notification(const notification& event, std::exception_ptr* _Nullable scan_callback_error = nullptr) {
+  // Delivery is synchronous, so the function may borrow its arguments.
+  template <typename Function>
+  void deliver_notification(Function&& function, std::exception_ptr* _Nullable scan_callback_error = nullptr) {
     notification_scope scope(*this);
     try {
-      std::visit(
-          [this](const auto& payload) {
-            payload.deliver(callbacks_);
-          },
-          event);
+      std::forward<Function>(function)(std::as_const(callbacks_));
     } catch (...) {
       if (scan_callback_error) {
         if (!*scan_callback_error) {
@@ -192,7 +170,7 @@ private:
       if (!result) {
         if (!scan_error) {
           scan_error = result;
-          deliver_notification(error_event{"IORegistryEntryGetRegistryEntryID is failed.", result}, &first_callback_error);
+          report_error("IORegistryEntryGetRegistryEntryID is failed.", result, &first_callback_error);
         }
         continue;
       }
