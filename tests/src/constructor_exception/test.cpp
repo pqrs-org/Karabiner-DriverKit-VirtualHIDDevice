@@ -1,3 +1,4 @@
+#include "client_lifecycle_test.hpp"
 #include "io_service_client.hpp"
 #include "virtual_hid_device_service_clients_manager.hpp"
 #include <cstdio>
@@ -72,7 +73,10 @@ bool check_constructor(const char* name, Factory factory) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
+  if (argc == 2 && std::strcmp(argv[1], "--client-self-destruction") == 0) {
+    return client_lifecycle_test::self_destruction_probe();
+  }
   pqrs::dispatcher::extra::initialize_shared_dispatcher(
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
   auto dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher();
@@ -83,8 +87,8 @@ int main() {
   static_cast<void>(logger::get_logger());
 
   bool passed = true;
-  passed &= check_constructor("public client", [] {
-    return std::make_unique<pqrs::karabiner::driverkit::virtual_hid_device_service::client>();
+  passed &= check_constructor("public client", [&] {
+    return pqrs::karabiner::driverkit::virtual_hid_device_service::client::make({.dispatcher = dispatcher}).value();
   });
   passed &= check_constructor("io_service_client", [&] {
     return std::make_unique<io_service_client>(dispatcher, log_label);
@@ -108,6 +112,9 @@ int main() {
     });
     passed &= future.get();
   }
+
+  passed &= client_lifecycle_test::check(dispatcher);
+  passed &= client_lifecycle_test::rejects_self_destruction(argv[0]);
 
   pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
   pqrs::dispatcher::extra::terminate_shared_dispatcher();

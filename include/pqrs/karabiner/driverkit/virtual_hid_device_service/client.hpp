@@ -11,14 +11,24 @@
 #include "request.hpp"
 #include "response.hpp"
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <expected>
+#include <functional>
+#include <future>
+#include <memory>
 #include <optional>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/gsl.hpp>
 #include <pqrs/hid.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <pqrs/unix_domain_stream.hpp>
 #include <ranges>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace pqrs::karabiner::driverkit::virtual_hid_device_service {
 class client final : public dispatcher::dispatcher_client {
@@ -40,65 +50,82 @@ public:
     std::function<void(bool)> virtual_hid_pointing_ready{};
   };
 
-  // Handlers run on the dispatcher thread. Keep the returned connection while
-  // notifications are needed and reset or destroy it outside its callbacks.
-  // Handler exceptions are reported to stderr and delivery continues.
-  [[nodiscard]] signal_slot::scoped_connection connect(handlers callbacks) {
-    if (!callbacks.warning_reported &&
-        !callbacks.connected &&
-        !callbacks.connect_failed &&
-        !callbacks.closed &&
-        !callbacks.error_occurred &&
-        !callbacks.driver_activated &&
-        !callbacks.driver_connected &&
-        !callbacks.driver_version_mismatched &&
-        !callbacks.virtual_hid_keyboard_ready &&
-        !callbacks.virtual_hid_pointing_ready) {
-      return {};
-    }
-
-    return notifications_.connect([callbacks = std::move(callbacks)](const notification& deliver) {
-      try {
-        deliver(callbacks);
-      } catch (const std::exception& error) {
-        std::fprintf(stderr, "DriverKit client: notification handler threw: %s\n", error.what());
-      } catch (...) {
-        std::fputs("DriverKit client: notification handler threw an unknown exception\n", stderr);
-      }
-    });
-  }
-
   // Methods
 
-  client()
-      : dispatcher_client(dispatcher::extra::get_shared_dispatcher()) {
-    dispatcher_client_constructor_exception_guard_.initialize();
+  using make_error = unix_domain_stream::make_error;
+
+  [[nodiscard]] static std::string_view make_error_message(make_error error) noexcept {
+    switch (error) {
+      case make_error::invalid_options:
+        return "Invalid transport options";
+      case make_error::dispatcher_unavailable:
+        return "Dispatcher is unavailable";
+      case make_error::empty_peer_verifier:
+        return "Peer verifier is empty";
+      case make_error::runtime_shutting_down:
+        return "Transport runtime is shutting down";
+    }
+    return "Unknown client factory error";
   }
 
+  struct make_parameters final {
+    std::weak_ptr<dispatcher::dispatcher> dispatcher;
+    client::handlers handlers{};
+  };
+
+  // Install handlers before automatically starting the connection. Connection
+  // establishment and recovery remain asynchronous. Handlers run on the
+  // dispatcher; exceptions are reported to stderr and delivery continues.
+  // Native transport creation runs on the dispatcher; make waits for it and
+  // returns its failure reason.
+  // Handlers may run before make returns. Create and assign on the dispatcher
+  // when a handler references the owning variable. Allocation failures may throw.
+  [[nodiscard]] static std::expected<std::unique_ptr<client>, make_error> make(make_parameters parameters) {
+    auto dispatcher = parameters.dispatcher.lock();
+    if (!dispatcher) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    auto result = std::unique_ptr<client>(new client(dispatcher, std::move(parameters.handlers)));
+    if (!result->attached()) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    if (result->dispatcher_thread()) {
+      if (auto started = result->create_client(); !started) {
+        return std::unexpected(started.error());
+      }
+    } else {
+      auto task = std::make_shared<std::packaged_task<std::expected<void, make_error>()>>(
+          [state = result.get()] {
+            return state->create_client();
+          });
+      auto ready = task->get_future();
+      if (!result->enqueue_to_dispatcher([task] {
+            (*task)();
+          })) {
+        return std::unexpected(make_error::dispatcher_unavailable);
+      }
+      // A live client keeps its registration until destruction; dispatcher
+      // termination requires all clients to have detached first.
+      if (auto started = ready.get(); !started) {
+        return std::unexpected(started.error());
+      }
+    }
+    return result;
+  }
+
+  // Discard queued notifications and wait for this process's transport cleanup
+  // and executing callbacks. Destruction from this client's notification
+  // handler aborts; enqueue destruction on the dispatcher to run after it returns.
+  // Destroy before stopping the dispatcher. Daemon-side cleanup has an
+  // independent lifetime.
   ~client() override {
+    for (auto scope = notification_scope::current_; scope; scope = scope->previous_) {
+      if (scope->owner_ == this) {
+        std::abort();
+      }
+    }
     detach_from_dispatcher([this] {
       reset_transport();
-    });
-  }
-
-  void async_start() {
-    enqueue_to_dispatcher([this] {
-      if (client_) {
-        return;
-      }
-
-      create_client();
-    });
-  }
-
-  void async_stop() {
-    enqueue_to_dispatcher([this] {
-      ++transport_generation_;
-      connected_ = false;
-      session_.reset();
-      reset_transport();
-
-      clear_state();
     });
   }
 
@@ -184,15 +211,35 @@ public:
   }
 
 private:
-  using notification = std::function<void(const handlers&)>;
+  client(std::weak_ptr<dispatcher::dispatcher> dispatcher, handlers callbacks)
+      : dispatcher_client(std::move(dispatcher)), callbacks_(std::move(callbacks)) {
+    dispatcher_client_constructor_exception_guard_.initialize();
+  }
+
+  struct notification_scope final {
+    explicit notification_scope(client& owner) noexcept
+        : owner_(&owner), previous_(current_) {
+      current_ = this;
+    }
+    ~notification_scope() { current_ = previous_; }
+
+    const client* owner_;
+    notification_scope* previous_;
+    inline static thread_local notification_scope* current_{nullptr};
+  };
 
   template <auto Member, typename... Args>
   void notify(const Args&... args) {
-    notifications_([&](const handlers& callbacks) {
-      if (const auto& callback = callbacks.*Member) {
+    if (const auto& callback = callbacks_.*Member) {
+      notification_scope scope(*this);
+      try {
         callback(args...);
+      } catch (const std::exception& error) {
+        std::fprintf(stderr, "DriverKit client: notification handler threw: %s\n", error.what());
+      } catch (...) {
+        std::fputs("DriverKit client: notification handler threw an unknown exception\n", stderr);
       }
-    });
+    }
   }
 
   enum class request_error_handling {
@@ -200,32 +247,25 @@ private:
     discard,
   };
 
-  auto make_attachment_check() const {
-    return [this, lifetime = std::weak_ptr{lifetime_}] {
-      return !lifetime.expired() && attached();
-    };
-  }
-
   // This method is executed in the dispatcher thread.
   void clear_state() {
     last_virtual_hid_keyboard_ready_ = std::nullopt;
     last_virtual_hid_pointing_ready_ = std::nullopt;
     last_virtual_hid_keyboard_parameters_ = std::nullopt;
 
-    const auto is_attached = make_attachment_check();
     notify<&handlers::virtual_hid_keyboard_ready>(false);
-    if (is_attached()) {
-      notify<&handlers::virtual_hid_pointing_ready>(false);
-    }
+    notify<&handlers::virtual_hid_pointing_ready>(false);
   }
 
   void reset_transport() noexcept {
+    // Invalidate forwarded notifications before tearing down the old transport.
+    ++transport_generation_;
     client_connection_.reset();
     client_.reset();
   }
 
   // This method is executed in the dispatcher thread.
-  void create_client() {
+  std::expected<void, make_error> create_client() {
     auto options = pqrs::unix_domain_stream::client_options(
         {
             .max_message_size = constants::unix_domain_stream_max_message_size,
@@ -243,8 +283,7 @@ private:
         .options = options,
     });
     if (!result) {
-      notify<&handlers::warning_reported>("failed to create unix domain stream client");
-      return;
+      return std::unexpected(result.error());
     }
     client_ = std::move(*result);
 
@@ -281,17 +320,12 @@ private:
             if (transport_generation_ != generation) {
               return;
             }
-            const auto is_attached = make_attachment_check();
             if (error != asio::error::operation_aborted &&
                 (submission_rejected || error != asio::error::connection_reset)) {
               notify<&handlers::error_occurred>(error);
             }
-            if (is_attached()) {
-              notify<&handlers::closed>();
-            }
-            if (is_attached()) {
-              clear_state();
-            }
+            notify<&handlers::closed>();
+            clear_state();
           });
         },
         // .error_occurred is omitted because .session_ended already reports
@@ -312,6 +346,7 @@ private:
           });
         },
     });
+    return {};
   }
 
   // This method is executed in the dispatcher thread.
@@ -326,7 +361,6 @@ private:
       return;
     }
 
-    const auto is_attached = make_attachment_check();
     for (auto index : std::views::iota(size_t{0}, response_buffer.size() / 2)) {
       auto response_type = response(response_buffer[index * 2]);
       auto value = response_buffer[index * 2 + 1];
@@ -361,9 +395,6 @@ private:
         default:
           notify<&handlers::warning_reported>("virtual_hid_device_service::client: unknown message");
           break;
-      }
-      if (!is_attached()) {
-        return;
       }
     }
   }
@@ -447,10 +478,9 @@ private:
                 sizeof(data));
   }
 
-  const std::shared_ptr<const void> lifetime_{std::make_shared<const bool>(true)};
   std::unique_ptr<unix_domain_stream::client> client_;
   signal_slot::scoped_connection client_connection_;
-  signal_slot::signal<void(const notification&)> notifications_;
+  handlers callbacks_;
   uint64_t transport_generation_{0};
   std::optional<unix_domain_stream::session_id> session_;
   bool connected_{false};

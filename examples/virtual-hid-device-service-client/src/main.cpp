@@ -1,13 +1,21 @@
+#include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_driver.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pthread.h>
+#include <stdexcept>
 #include <thread>
+#include <utility>
+
+namespace {
+std::atomic<bool> exit_flag{false};
+}
 
 int main() {
   // Worker threads inherit this mask. Handle SIGINT on the main thread so
@@ -25,8 +33,9 @@ int main() {
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
 
   std::mutex client_mutex;
-  auto client1 = std::make_unique<pqrs::karabiner::driverkit::virtual_hid_device_service::client>();
-  auto client2 = std::make_unique<pqrs::karabiner::driverkit::virtual_hid_device_service::client>();
+  using client = pqrs::karabiner::driverkit::virtual_hid_device_service::client;
+  std::unique_ptr<client> client1;
+  std::unique_ptr<client> client2;
 
   std::mutex keyboard_thread_mutex;
   std::unique_ptr<std::thread> keyboard_thread1;
@@ -39,11 +48,13 @@ int main() {
   // client1
   //
 
-  auto client1_connection = client1->connect({
+  client::handlers handlers1{
       .warning_reported = [](auto&& message) {
         std::cout << "warning: " << message << std::endl;
       },
-      .connected = [&client1] {
+      .connected = [&client1, &client_mutex] {
+        std::lock_guard lock(client_mutex);
+        if (!client1 || exit_flag) { return; }
         std::cout << "connected" << std::endl;
 
         pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
@@ -90,7 +101,7 @@ int main() {
           std::cout << "virtual_hid_keyboard_ready " << ready << std::endl;
         }
 
-        if (ready) {
+        if (ready && !exit_flag) {
           std::lock_guard<std::mutex> lock(keyboard_thread_mutex);
 
           if (!keyboard_thread1) {
@@ -100,7 +111,7 @@ int main() {
               {
                 std::lock_guard<std::mutex> lock(client_mutex);
 
-                if (client1) {
+                if (client1 && !exit_flag) {
                   // key down (shift+e)
                   {
                     pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::keyboard_input report;
@@ -142,16 +153,16 @@ int main() {
           std::cout << "virtual_hid_pointing_ready " << ready << std::endl;
         }
 
-        if (ready) {
+        if (ready && !exit_flag) {
           std::lock_guard<std::mutex> lock(pointing_thread_mutex);
 
           if (!pointing_thread1) {
             pointing_thread1 = std::make_unique<std::thread>([&client1, &client_mutex] {
-              for (int i = 0; i < 400; ++i) {
+              for (int i = 0; i < 400 && !exit_flag; ++i) {
                 {
                   std::lock_guard<std::mutex> lock(client_mutex);
 
-                  if (client1) {
+                  if (client1 && !exit_flag) {
                     pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::pointing_input report;
                     report.x = static_cast<uint8_t>(cos(0.1 * i) * 20);
                     report.y = static_cast<uint8_t>(sin(0.1 * i) * 20);
@@ -165,19 +176,19 @@ int main() {
           }
         }
       },
-  });
-
-  client1->async_start();
+  };
 
   //
   // client2
   //
 
-  auto client2_connection = client2->connect({
+  client::handlers handlers2{
       .warning_reported = [](const auto& message) {
         std::cout << "client2 warning: " << message << std::endl;
       },
-      .connected = [&client2] {
+      .connected = [&client2, &client_mutex] {
+        std::lock_guard lock(client_mutex);
+        if (!client2 || exit_flag) { return; }
         pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
         parameters.set_country_code(pqrs::hid::country_code::us);
 
@@ -195,7 +206,7 @@ int main() {
       // .driver_activated, .driver_connected, and .driver_version_mismatched
       // are omitted because client1 already displays them.
       .virtual_hid_keyboard_ready = [&client2, &client_mutex, &keyboard_thread2, &keyboard_thread_mutex](auto&& ready) {
-        if (ready) {
+        if (ready && !exit_flag) {
           std::lock_guard<std::mutex> lock(keyboard_thread_mutex);
 
           if (!keyboard_thread2) {
@@ -205,7 +216,7 @@ int main() {
               {
                 std::lock_guard<std::mutex> lock(client_mutex);
 
-                if (client2) {
+                if (client2 && !exit_flag) {
                   // key down (g)
                   {
                     pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::keyboard_input report;
@@ -227,9 +238,36 @@ int main() {
         }
       },
       // .virtual_hid_pointing_ready is omitted because client2 only initializes a keyboard.
-  });
+  };
 
-  client2->async_start();
+  {
+    struct startup_task final : pqrs::dispatcher::dispatcher_client {
+      startup_task() : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {}
+      ~startup_task() override { detach_from_dispatcher(); }
+    } startup;
+    auto task = std::make_shared<std::packaged_task<void()>>([&] {
+      auto first = client::make({
+          .dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher(),
+          .handlers = std::move(handlers1),
+      });
+      if (!first) { throw std::runtime_error(std::string(client::make_error_message(first.error()))); }
+      client1 = std::move(*first);
+      auto second = client::make({
+          .dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher(),
+          .handlers = std::move(handlers2),
+      });
+      if (!second) { throw std::runtime_error(std::string(client::make_error_message(second.error()))); }
+      client2 = std::move(*second);
+    });
+    auto ready = task->get_future();
+    if (!startup.enqueue_to_dispatcher([task] {
+          (*task)();
+        })) {
+      throw std::runtime_error("Dispatcher is unavailable during client setup");
+    }
+    task.reset();
+    ready.get();
+  }
 
   //
   // Wait control-c
@@ -248,19 +286,19 @@ int main() {
     std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
   }
 
+  exit_flag = true;
+
   //
   // Termination
   //
 
-  client1_connection.reset();
-  client2_connection.reset();
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
   {
+    // Destruction waits for callbacks, so release the mutex first.
+    decltype(client1) stopping_client1;
+    decltype(client2) stopping_client2;
     std::lock_guard<std::mutex> lock(client_mutex);
-    client1 = nullptr;
-    client2 = nullptr;
+    stopping_client1 = std::move(client1);
+    stopping_client2 = std::move(client2);
   }
 
   {
