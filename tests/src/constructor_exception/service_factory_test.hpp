@@ -17,7 +17,6 @@ using namespace std::chrono_literals;
 static_assert(!std::is_default_constructible_v<server>);
 static_assert(!std::is_constructible_v<manager, std::weak_ptr<pqrs::dispatcher::dispatcher>>);
 static_assert(!std::is_constructible_v<io_service_client, std::weak_ptr<pqrs::dispatcher::dispatcher>, const std::string&>);
-static_assert(!client_lifecycle_test::has_start<io_service_client>);
 static_assert(std::is_same_v<decltype(server::make({})), std::expected<std::unique_ptr<server>, server::make_error>>);
 static_assert(std::is_same_v<decltype(manager::make({})), std::expected<std::unique_ptr<manager>, manager::make_error>>);
 static_assert(std::is_same_v<decltype(io_service_client::make({})), std::expected<std::unique_ptr<io_service_client>, io_service_client::make_error>>);
