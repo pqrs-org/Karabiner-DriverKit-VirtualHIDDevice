@@ -1,5 +1,20 @@
 # Changelog
 
+## Karabiner-DriverKit-VirtualHIDDevice 10.0.0
+
+- 📅 Release date
+    - Dec 30, 2026
+- ⚠️ Breaking changes
+    - C++ clients now use `client::make(make_parameters)` with a dispatcher and handlers to connect automatically and return creation errors through `std::expected`. Removed the public constructor, `connect()`, `async_start()`, and `async_stop()`.
+    - C++ clients must now be destroyed outside their notification handlers.
+- ⚡️ Improvements
+    - Improved daemon initialization error handling.
+    - Fixed rapid retries when preparing the daemon's socket directory fails.
+    - Updated dependent vendor code:
+        - pqrs::osx::iokit_service_monitor v12.0.0
+        - pqrs::spdlog v7.0.0
+        - pqrs::unix_domain_stream v12.0.0
+
 ## Karabiner-DriverKit-VirtualHIDDevice 9.2.0
 
 - 📅 Release date
