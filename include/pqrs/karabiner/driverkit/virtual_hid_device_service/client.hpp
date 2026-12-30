@@ -23,7 +23,6 @@
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/gsl.hpp>
 #include <pqrs/hid.hpp>
-#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <pqrs/unix_domain_stream.hpp>
 #include <ranges>
 #include <string_view>
@@ -125,7 +124,7 @@ public:
       }
     }
     detach_from_dispatcher([this] {
-      reset_transport();
+      client_.reset();
     });
   }
 
@@ -133,7 +132,7 @@ public:
                                              bool force = false) {
     enqueue_to_dispatcher([this, parameters, force] {
       if (!force) {
-        if (last_virtual_hid_keyboard_ready_ == true &&
+        if (last_virtual_hid_keyboard_ready_ &&
             last_virtual_hid_keyboard_parameters_ == parameters) {
           return;
         }
@@ -157,7 +156,7 @@ public:
   void async_virtual_hid_pointing_initialize(bool force = false) {
     enqueue_to_dispatcher([this, force] {
       if (!force) {
-        if (last_virtual_hid_pointing_ready_ == true) {
+        if (last_virtual_hid_pointing_ready_) {
           return;
         }
       }
@@ -249,19 +248,12 @@ private:
 
   // This method is executed in the dispatcher thread.
   void clear_state() {
-    last_virtual_hid_keyboard_ready_ = std::nullopt;
-    last_virtual_hid_pointing_ready_ = std::nullopt;
+    last_virtual_hid_keyboard_ready_ = false;
+    last_virtual_hid_pointing_ready_ = false;
     last_virtual_hid_keyboard_parameters_ = std::nullopt;
 
     notify<&handlers::virtual_hid_keyboard_ready>(false);
     notify<&handlers::virtual_hid_pointing_ready>(false);
-  }
-
-  void reset_transport() noexcept {
-    // Invalidate forwarded notifications before tearing down the old transport.
-    ++transport_generation_;
-    client_connection_.reset();
-    client_.reset();
   }
 
   // This method is executed in the dispatcher thread.
@@ -281,71 +273,67 @@ private:
         .dispatcher = weak_dispatcher_,
         .socket_file_path = constants::get_server_socket_file_path(),
         .options = options,
+        .handlers = {
+            .session_started = [this](const auto& context, const auto&) {
+              session_ = context.session;
+              connected_ = true;
+              enqueue_to_dispatcher([this, session = context.session] {
+                if (session_ == session) {
+                  notify<&handlers::connected>();
+                }
+              });
+            },
+            .peer_verification_failed = [this](auto&&) {
+              enqueue_to_dispatcher([this] {
+                notify<&handlers::warning_reported>("peer_verification_failed");
+              });
+            },
+            .connect_failed = [this](auto&& error_code) {
+              enqueue_to_dispatcher([this, error_code] {
+                notify<&handlers::connect_failed>(error_code);
+              });
+            },
+            .session_ended = [this](const auto& context, const auto& error) {
+              if (session_ != context.session) {
+                return;
+              }
+
+              session_.reset();
+              const bool submission_rejected = !connected_;
+              connected_ = false;
+              enqueue_to_dispatcher([this, error, submission_rejected] {
+                if (error != asio::error::operation_aborted &&
+                    (submission_rejected || error != asio::error::connection_reset)) {
+                  notify<&handlers::error_occurred>(error);
+                }
+                notify<&handlers::closed>();
+                clear_state();
+              });
+            },
+            // .error_occurred is omitted because .session_ended already reports
+            // the I/O error that closed the connection.
+            .received = [this](const auto& buffer) {
+              enqueue_to_dispatcher([this, session = session_, buffer] {
+                if (session && session_ == session) {
+                  handle_message(buffer);
+                }
+              });
+            },
+            .request_received = [this](auto request, const auto& buffer) {
+              enqueue_to_dispatcher([this, session = session_, request, buffer] {
+                if (session && session_ == session && client_ &&
+                    client_->async_respond(request, {}) == unix_domain_stream::submission_result::accepted) {
+                  handle_message(buffer);
+                }
+              });
+            },
+        },
     });
     if (!result) {
       return std::unexpected(result.error());
     }
     client_ = std::move(*result);
 
-    const auto generation = ++transport_generation_;
-    client_connection_ = client_->connect({
-        .session_started = [this](const auto& context, const auto&) {
-          session_ = context.session;
-          connected_ = true;
-          enqueue_to_dispatcher([this, session = context.session] {
-            if (session_ == session) {
-              notify<&handlers::connected>();
-            }
-          });
-        },
-        .peer_verification_failed = [this](auto&&) {
-          enqueue_to_dispatcher([this] {
-            notify<&handlers::warning_reported>("peer_verification_failed");
-          });
-        },
-        .connect_failed = [this](auto&& error_code) {
-          enqueue_to_dispatcher([this, error_code] {
-            notify<&handlers::connect_failed>(error_code);
-          });
-        },
-        .session_ended = [this, generation](const auto& context, const auto& error) {
-          if (session_ != context.session) {
-            return;
-          }
-
-          session_.reset();
-          const bool submission_rejected = !connected_;
-          connected_ = false;
-          enqueue_to_dispatcher([this, generation, error, submission_rejected] {
-            if (transport_generation_ != generation) {
-              return;
-            }
-            if (error != asio::error::operation_aborted &&
-                (submission_rejected || error != asio::error::connection_reset)) {
-              notify<&handlers::error_occurred>(error);
-            }
-            notify<&handlers::closed>();
-            clear_state();
-          });
-        },
-        // .error_occurred is omitted because .session_ended already reports
-        // the I/O error that closed the connection.
-        .received = [this](const auto& buffer) {
-          enqueue_to_dispatcher([this, session = session_, buffer] {
-            if (session && session_ == session) {
-              handle_message(buffer);
-            }
-          });
-        },
-        .request_received = [this](auto request, const auto& buffer) {
-          enqueue_to_dispatcher([this, session = session_, request, buffer] {
-            if (session && session_ == session && client_ &&
-                client_->async_respond(request, {}) == unix_domain_stream::submission_result::accepted) {
-              handle_message(buffer);
-            }
-          });
-        },
-    });
     return {};
   }
 
@@ -412,13 +400,13 @@ private:
       if (client_) {
         const auto result = client_->async_request_with_context(
             *request_buffer,
-            [this, generation = transport_generation_, session = session_, error_handling](auto result, auto context) {
+            [this, session = session_, error_handling](auto result, auto context) {
               // session_ended reports this connection failure once.
               if (context.ended_session) {
                 return;
               }
-              enqueue_to_dispatcher([this, generation, session, result = std::move(result), error_handling] {
-                if (transport_generation_ != generation || (session && session_ != session)) {
+              enqueue_to_dispatcher([this, session, result = std::move(result), error_handling] {
+                if (session && session_ != session) {
                   return;
                 }
                 if (!result) {
@@ -479,14 +467,12 @@ private:
   }
 
   std::unique_ptr<unix_domain_stream::client> client_;
-  signal_slot::scoped_connection client_connection_;
   handlers callbacks_;
-  uint64_t transport_generation_{0};
   std::optional<unix_domain_stream::session_id> session_;
   bool connected_{false};
 
-  std::optional<bool> last_virtual_hid_keyboard_ready_;
-  std::optional<bool> last_virtual_hid_pointing_ready_;
+  bool last_virtual_hid_keyboard_ready_{false};
+  bool last_virtual_hid_pointing_ready_{false};
 
   std::optional<pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters> last_virtual_hid_keyboard_parameters_;
 };

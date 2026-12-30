@@ -8,7 +8,7 @@
 
 #include "impl/credentials.hpp"
 #include "impl/dispatcher_schedule.hpp"
-#include "impl/handler_signal.hpp"
+#include "impl/handler_dispatch.hpp"
 #include "impl/notification_scope.hpp"
 #include "impl/peer.hpp"
 #include "impl/request_manager.hpp"
@@ -74,8 +74,7 @@ private:
 public:
   struct handlers final {
     // A handler or request completion threw. This transport stops permanently; defer its destruction
-    // until signal delivery returns, then recreate it if service is still needed.
-    // Remaining subscribers receive the original notification before this signal.
+    // until this callback returns, then recreate it if service is still needed.
     std::function<void(std::exception_ptr)> transport_failed{};
     // Listener notifications.
     std::function<void()> bound{};
@@ -88,14 +87,6 @@ public:
     std::function<void(peer_id, not_null_shared_ptr_t<const std::vector<uint8_t>>)> received{};
     std::function<void(server_request, not_null_shared_ptr_t<const std::vector<uint8_t>>)> request_received{};
   };
-
-  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks) const {
-    return notifications_.connect(callbacks);
-  }
-
-  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks) const {
-    return notifications_.connect(std::move(callbacks));
-  }
 
   server_state(const server_state&) = delete;
 
@@ -233,16 +224,7 @@ public:
   }
 
 private:
-  handler_signal<handlers,
-                 &handlers::transport_failed,
-                 &handlers::bound,
-                 &handlers::bind_failed,
-                 &handlers::session_started,
-                 &handlers::session_ended,
-                 &handlers::peer_error_occurred,
-                 &handlers::received,
-                 &handlers::request_received>
-      notifications_;
+  handler_dispatch<handlers> notifications_;
 
   template <typename Handler, typename... Args>
   void notify(Handler handlers::* member, const Args&... args) {
@@ -252,15 +234,11 @@ private:
   }
 
   async_request_callback_with_context guard_callback(async_request_callback_with_context callback) {
-    return [this, callback = std::move(callback)](request_result result, request_completion_context context) {
+    return notifications_.guard([this, callback = std::move(callback)](request_result result, request_completion_context context) {
       if (!failed_.load()) {
-        try {
-          callback(std::move(result), context);
-        } catch (...) {
-          stop_on_callback_exception(std::current_exception());
-        }
+        callback(std::move(result), context);
       }
-    };
+    });
   }
 
   // Runs on the dispatcher. Stopping I/O is asynchronous; destruction waits for it.
@@ -500,89 +478,87 @@ private:
 
     auto credentials = impl::make_peer_credentials(socket);
     auto id = ++next_peer_id_;
-    not_null_shared_ptr_t<impl::peer> p(std::make_shared<impl::peer>(weak_dispatcher_,
-                                                                     std::move(socket),
-                                                                     options_,
-                                                                     pending_receive_count_, operations_));
-
-    peers_.emplace(id,
-                   p);
-
-    auto weak_p = make_weak(p);
-
-    p->set_handlers({
-        .ready = [this, weak_p, id, credentials, notification_token, session = p->get_session_id()] {
-          notification_scope_.enqueue(
-              notification_token,
-              [this, weak_p, id, credentials, session] {
-                if (verify_peer_or_reject(verify_peer_, credentials)) {
-                  {
-                    std::lock_guard lock(exposed_peers_mutex_);
-                    exposed_peers_.emplace(id, weak_p);
+    auto p = impl::peer::make({
+        .dispatcher = weak_dispatcher_,
+        .socket = std::move(socket),
+        .options = options_,
+        .total_pending_receive_count = pending_receive_count_,
+        .operations = operations_,
+        .make_handlers = [&](auto weak_p, auto session) {
+          return impl::peer::handlers{
+              .ready = [this, weak_p, id, credentials, notification_token, session] {
+                notification_scope_.enqueue(
+                    notification_token,
+                    [this, weak_p, id, credentials, session] {
+                      if (verify_peer_or_reject(verify_peer_, credentials)) {
+                        {
+                          std::lock_guard lock(exposed_peers_mutex_);
+                          exposed_peers_.emplace(id, weak_p);
+                        }
+                        announced_sessions_.insert(session);
+                        notify(&handlers::session_started, session_context{session, id}, credentials);
+                      } else {
+                        asio::post(io_ctx_,
+                                   operations_->track([this, id] {
+                                     close_peer(id);
+                                   }));
+                      }
+                    });
+              },
+              .received = [this, id](const auto& delivery) {
+                enqueue_to_dispatcher([this, id, delivery] {
+                  if (has_exposed_peer(id)) {
+                    notify(&handlers::received, id,
+                           delivery.data);
                   }
-                  announced_sessions_.insert(session);
-                  notify(&handlers::session_started, session_context{session, id}, credentials);
-                } else {
-                  asio::post(io_ctx_,
-                             operations_->track([this, id] {
-                               close_peer(id);
-                             }));
+                });
+              },
+              .request_received = [this, id, weak_p](auto request_id, const auto& delivery) {
+                enqueue_to_dispatcher([this, id, request_id, weak_p, delivery] {
+                  if (has_exposed_peer(id)) {
+                    notify(&handlers::request_received, server_request(id, request_id, weak_p),
+                           delivery.data);
+                  }
+                });
+              },
+              .response_received = [this, id, weak_p](auto request_id, auto&& buffer) {
+                auto p = weak_p.lock();
+                if (p) {
+                  if (auto it = peers_.find(id);
+                      it != peers_.end() && it->second.get() == p) {
+                    request_manager_.complete_response(id, request_id, buffer, [&] {
+                      return p->reserve_receive_slot();
+                    });
+                  }
                 }
-              });
-        },
-        .received = [this, id](const auto& delivery) {
-          enqueue_to_dispatcher([this, id, delivery] {
-            if (has_exposed_peer(id)) {
-              notify(&handlers::received, id,
-                     delivery.data);
-            }
-          });
-        },
-        .request_received = [this, id, weak_p](auto request_id, const auto& delivery) {
-          enqueue_to_dispatcher([this, id, request_id, weak_p, delivery] {
-            if (has_exposed_peer(id)) {
-              notify(&handlers::request_received, server_request(id, request_id, weak_p),
-                     delivery.data);
-            }
-          });
-        },
-        .response_received = [this, id, weak_p](auto request_id, auto&& buffer) {
-          auto p = weak_p.lock();
-          if (p) {
-            if (auto it = peers_.find(id);
-                it != peers_.end() && it->second.get() == p) {
-              request_manager_.complete_response(id, request_id, buffer, [&] {
-                return p->reserve_receive_slot();
-              });
-            }
-          }
-        },
-        .transport_closed = [this, id](const auto& error_code) {
-          request_manager_.complete_peer(id, error_code);
-        },
-        .error_occurred = [this, id](auto&& error_code) {
-          enqueue_to_dispatcher([this, id, error_code] {
-            if (has_exposed_peer(id)) {
-              notify(&handlers::peer_error_occurred, id,
-                     error_code);
-            }
-          });
-        },
-        .closed = [this, id, session = p->get_session_id()](const auto& error_code) {
-          asio::post(io_ctx_,
-                     operations_->track([this, id] {
-                       peers_.erase(id);
-                       resume_pending_accept();
-                     }));
+              },
+              .transport_closed = [this, id](const auto& error_code) {
+                request_manager_.complete_peer(id, error_code);
+              },
+              .error_occurred = [this, id](auto&& error_code) {
+                enqueue_to_dispatcher([this, id, error_code] {
+                  if (has_exposed_peer(id)) {
+                    notify(&handlers::peer_error_occurred, id,
+                           error_code);
+                  }
+                });
+              },
+              .closed = [this, id, session](const auto& error_code) {
+                asio::post(io_ctx_,
+                           operations_->track([this, id] {
+                             peers_.erase(id);
+                             resume_pending_accept();
+                           }));
 
-          // Remote disconnects and peer I/O errors bypass close_peer(), so they
-          // need this notification path. For local closes, enqueue_session_ended()
-          // suppresses duplicates from the async_close completion callback.
-          enqueue_session_ended(id, session, error_code);
+                // Remote disconnects and peer I/O errors bypass close_peer(), so they
+                // need this notification path. For local closes, enqueue_session_ended()
+                // suppresses duplicates from the async_close completion callback.
+                enqueue_session_ended(id, session, error_code);
+              },
+          };
         },
     });
-
-    p->async_start();
+    peers_.emplace(id, p);
 
     accept(notification_token);
   }
@@ -709,13 +685,6 @@ private:
                                            return;
                                          }
 
-                                         not_null_shared_ptr_t<impl::peer> p(std::make_shared<impl::peer>(weak_dispatcher_,
-                                                                                                          std::move(*socket),
-                                                                                                          options_,
-                                                                                                          pending_receive_count_, operations_));
-
-                                         socket_path_health_check_peer_ = p;
-
                                          const auto on_failure = [this, timeout, notification_token](const auto&) {
                                            if (notification_scope_.is_current(notification_token)) {
                                              asio::post(io_ctx_, operations_->track([this, timeout, notification_token] {
@@ -723,17 +692,26 @@ private:
                                              }));
                                            }
                                          };
-                                         p->set_handlers({
-                                             .health_check_response_received = [this, timeout, notification_token] {
-                                               if (is_current_socket_path_health_check(notification_token, timeout)) {
-                                                 close_socket_path_health_check_peer();
-                                               }
+                                         auto p = impl::peer::make({
+                                             .dispatcher = weak_dispatcher_,
+                                             .socket = std::move(*socket),
+                                             .options = options_,
+                                             .total_pending_receive_count = pending_receive_count_,
+                                             .operations = operations_,
+                                             .make_handlers = [&](auto, auto) {
+                                               return impl::peer::handlers{
+                                                   .health_check_response_received = [this, timeout, notification_token] {
+                                                     if (is_current_socket_path_health_check(notification_token, timeout)) {
+                                                       close_socket_path_health_check_peer();
+                                                     }
+                                                   },
+                                                   .error_occurred = on_failure,
+                                                   .closed = on_failure,
+                                               };
                                              },
-                                             .error_occurred = on_failure,
-                                             .closed = on_failure,
                                          });
+                                         socket_path_health_check_peer_ = p;
 
-                                         p->async_start();
                                          p->async_send_health_check();
                                        }));
                }));
@@ -954,15 +932,6 @@ public:
     }
     result->state_.start();
     return result;
-  }
-
-  // Retain the returned subscription to receive callbacks on the dispatcher.
-  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks) const {
-    return state_.connect(callbacks);
-  }
-
-  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks) const {
-    return state_.connect(std::move(callbacks));
   }
 
   server(const server&) = delete;

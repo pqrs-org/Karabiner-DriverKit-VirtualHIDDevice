@@ -38,7 +38,17 @@ int main() {
   // Create instances
   //
 
-  auto server = std::make_unique<virtual_hid_device_service_server>();
+  auto created_server = virtual_hid_device_service_server::make({
+      .dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher(),
+  });
+  if (!created_server) {
+    logger::get_logger()->error("Could not create DriverKit service server: {0}",
+                                virtual_hid_device_service_server::make_error_message(created_server.error()));
+    pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
+    pqrs::dispatcher::extra::terminate_shared_dispatcher();
+    return EXIT_FAILURE;
+  }
+  auto server = std::move(*created_server);
 
   //
   // Set signal handler

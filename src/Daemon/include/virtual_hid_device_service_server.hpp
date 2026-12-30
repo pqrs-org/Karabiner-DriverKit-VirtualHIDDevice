@@ -2,7 +2,9 @@
 
 #include "logger.hpp"
 #include "virtual_hid_device_service_clients_manager.hpp"
+#include <chrono>
 #include <cstring>
+#include <expected>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -10,7 +12,7 @@
 #include <pqrs/karabiner/driverkit/virtual_hid_device_driver.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
 #include <pqrs/unix_domain_stream.hpp>
-#include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -21,36 +23,80 @@ private:
   pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  virtual_hid_device_service_server()
-      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {
-    dispatcher_client_constructor_exception_guard_.initialize(
-        [&] {
-          //
-          // Preparation
-          //
+  using make_error = pqrs::unix_domain_stream::make_error;
 
-          virtual_hid_device_service_clients_manager_ = std::make_unique<virtual_hid_device_service_clients_manager>(weak_dispatcher_);
-          status_connection_ = virtual_hid_device_service_clients_manager_->status_changed.connect([this](auto peer_id, const auto& response) {
-            async_deliver_status(peer_id,
-                                 response);
-          });
+  [[nodiscard]] static std::string_view make_error_message(make_error error) noexcept {
+    switch (error) {
+      case make_error::invalid_options:
+        return "Invalid service server options";
+      case make_error::empty_peer_verifier:
+        return "Peer verifier is empty";
+      case make_error::dispatcher_unavailable:
+        return "Dispatcher is unavailable";
+      case make_error::runtime_shutting_down:
+        return "I/O runtime is shutting down";
+    }
+    return "Unknown service server factory error";
+  }
 
-          //
-          // Creation
-          //
-
-          create_server();
-
-          logger::get_logger()->debug("virtual_hid_device_service_server is initialized");
+  struct make_parameters final {
+    std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+    std::filesystem::path socket_file_path{pqrs::karabiner::driverkit::virtual_hid_device_service::constants::get_server_socket_file_path()};
+    pqrs::unix_domain_stream::server_options options{
+        {
+            .max_message_size = pqrs::karabiner::driverkit::virtual_hid_device_service::constants::unix_domain_stream_max_message_size,
+            .heartbeat_timeout = std::chrono::milliseconds(30000),
+            .read_timeout = std::chrono::milliseconds(15000),
+            .write_timeout = std::chrono::milliseconds(15000),
         },
-        [this] {
-          cleanup();
-        });
+        {
+            .bind_retry_interval = std::chrono::milliseconds(1000),
+            .socket_path_health_check_interval = std::chrono::milliseconds(3000),
+        }};
+  };
+
+  // Complete local setup on the dispatcher before returning. Native binding is
+  // asynchronous; temporary directory failures retry after one second.
+  // Return configuration or local startup errors instead of an inert server.
+  // Keep the dispatcher alive until destruction finishes. Allocation failures may throw.
+  [[nodiscard]] static std::expected<std::unique_ptr<virtual_hid_device_service_server>, make_error> make(make_parameters parameters) {
+    if (parameters.socket_file_path.empty() || !parameters.options.validate()) {
+      return std::unexpected(make_error::invalid_options);
+    }
+    auto dispatcher = parameters.dispatcher.lock();
+    if (!dispatcher) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    auto result = std::unique_ptr<virtual_hid_device_service_server>(
+        new virtual_hid_device_service_server(dispatcher, std::move(parameters)));
+    if (!result->attached()) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    if (result->dispatcher_thread()) {
+      if (auto started = result->start(); !started) {
+        return std::unexpected(started.error());
+      }
+    } else {
+      auto task = std::make_shared<std::packaged_task<std::expected<void, make_error>()>>(
+          [state = result.get()] {
+            return state->start();
+          });
+      auto ready = task->get_future();
+      if (!result->enqueue_to_dispatcher([task] {
+            (*task)();
+          })) {
+        return std::unexpected(make_error::dispatcher_unavailable);
+      }
+      if (auto started = ready.get(); !started) {
+        return std::unexpected(started.error());
+      }
+    }
+    return result;
   }
 
   ~virtual_hid_device_service_server() override {
     detach_from_dispatcher([this] {
-      create_server_retry_timer_.stop();
+      create_server_retry_task_.cancel();
       cleanup();
     });
 
@@ -58,10 +104,30 @@ public:
   }
 
 private:
+  virtual_hid_device_service_server(std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher, make_parameters parameters)
+      : dispatcher_client(std::move(dispatcher)),
+        socket_file_path_(std::move(parameters.socket_file_path)),
+        options_(std::move(parameters.options)) {
+    dispatcher_client_constructor_exception_guard_.initialize();
+  }
+
+  // Run on the dispatcher before any transport callback can be delivered.
+  [[nodiscard]] std::expected<void, make_error> start() {
+    auto manager = virtual_hid_device_service_clients_manager::make({
+        .dispatcher = weak_dispatcher_,
+        .handlers = {.status_changed = [this](auto peer_id, const auto& response) {
+          async_deliver_status(peer_id, response);
+        }},
+    });
+    if (!manager) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    virtual_hid_device_service_clients_manager_ = std::move(*manager);
+    return create_server();
+  }
+
   // This method is executed in the dispatcher thread after detaching.
   void cleanup() noexcept {
-    status_connection_.reset();
-    server_connection_.reset();
     server_ = nullptr;
     sessions_.clear();
     virtual_hid_device_service_clients_manager_ = nullptr;
@@ -86,9 +152,13 @@ private:
   }
 
   bool create_rootonly_directory() const {
+    const auto directory = socket_file_path_.parent_path();
+    if (directory.empty()) {
+      return true;
+    }
     std::error_code error_code;
     std::filesystem::create_directories(
-        pqrs::karabiner::driverkit::virtual_hid_device_service::constants::get_rootonly_directory(),
+        directory,
         error_code);
     if (error_code) {
       logger::get_logger()->error(
@@ -99,7 +169,7 @@ private:
     }
 
     std::filesystem::permissions(
-        pqrs::karabiner::driverkit::virtual_hid_device_service::constants::get_rootonly_directory(),
+        directory,
         std::filesystem::perms::owner_all,
         error_code);
     if (error_code) {
@@ -113,302 +183,275 @@ private:
     return true;
   }
 
-  void create_server() {
-    // Factory startup is automatic. Assign and subscribe on the dispatcher
-    // before any transport notification can run.
-    if (!dispatcher_thread()) {
-      auto task = std::make_shared<std::packaged_task<void()>>([this] {
-        create_server();
-      });
-      auto ready = task->get_future();
-      if (!enqueue_to_dispatcher([task] {
-            (*task)();
-          })) {
-        throw std::runtime_error("Dispatcher is unavailable while creating the server");
-      }
-      ready.get();
-      return;
+  // Run on the dispatcher for initial startup and later retries.
+  [[nodiscard]] std::expected<void, make_error> create_server() {
+    create_server_retry_task_.cancel();
+    if (!create_rootonly_directory()) {
+      schedule_create_server_retry();
+      return {};
     }
-
-    create_server_retry_timer_.stop();
-
-    // Prepare socket directories.
-    if (!prepare_socket_directories()) {
-      start_create_server_retry_timer();
-      return;
-    }
-
-    auto options = pqrs::unix_domain_stream::server_options(
-        {
-            .max_message_size = pqrs::karabiner::driverkit::virtual_hid_device_service::constants::unix_domain_stream_max_message_size,
-            .heartbeat_timeout = std::chrono::milliseconds(30000),
-            .read_timeout = std::chrono::milliseconds(15000),
-            .write_timeout = std::chrono::milliseconds(15000),
-        },
-        {
-            .bind_retry_interval = std::chrono::milliseconds(1000),
-            .socket_path_health_check_interval = std::chrono::milliseconds(3000),
-        });
 
     auto result = pqrs::unix_domain_stream::server::make({
         .dispatcher = weak_dispatcher_,
-        .socket_file_path = pqrs::karabiner::driverkit::virtual_hid_device_service::constants::get_server_socket_file_path(),
-        .options = options,
-    });
-    if (!result) {
-      logger::get_logger()->error("virtual_hid_device_service_server: failed to create server");
-      start_create_server_retry_timer();
-      return;
-    }
-    server_ = std::move(*result);
+        .socket_file_path = socket_file_path_,
+        .options = options_,
+        .handlers = {
+            .bound = [] {
+              logger::get_logger()->debug("virtual_hid_device_service_server: bound");
+            },
+            .bind_failed = [this](auto&& error_code) {
+              logger::get_logger()->error("virtual_hid_device_service_server: bind_failed: {0}",
+                                          error_code.message());
 
-    server_connection_ = server_->connect({
-        .bound = [] {
-          logger::get_logger()->debug("virtual_hid_device_service_server: bound");
-        },
-        .bind_failed = [this](auto&& error_code) {
-          logger::get_logger()->error("virtual_hid_device_service_server: bind_failed: {0}",
-                                      error_code.message());
+              // If the socket directory is deleted for any reason,
+              // bind_failed will be triggered, so recreate the directory each time.
+              if (!create_rootonly_directory()) {
+                enqueue_to_dispatcher([this] {
+                  server_ = nullptr;
+                  for (const auto& [peer_id, session] : sessions_) {
+                    virtual_hid_device_service_clients_manager_->erase_client(peer_id);
+                  }
+                  sessions_.clear();
 
-          // If the socket directory is deleted for any reason,
-          // bind_failed will be triggered, so recreate the directory each time.
-          if (!prepare_socket_directories()) {
-            enqueue_to_dispatcher([this] {
-              server_connection_.reset();
-              server_ = nullptr;
-              for (const auto& [peer_id, session] : sessions_) {
-                virtual_hid_device_service_clients_manager_->erase_client(peer_id);
+                  schedule_create_server_retry();
+                });
               }
-              sessions_.clear();
+            },
+            .session_started = [this](const auto& context, const auto&) {
+              const auto peer_id = *context.peer;
+              sessions_.insert_or_assign(peer_id, context.session);
+              logger::get_logger()->debug("virtual_hid_device_service_server: peer_connected ({0})", peer_id);
+              if (auto created = virtual_hid_device_service_clients_manager_->create_client(peer_id); !created) {
+                logger::get_logger()->error("peer_id:{0} could not create client entry: {1}",
+                                            peer_id, virtual_hid_device_service_clients_manager::make_error_message(created.error()));
+                server_->async_close_peer(peer_id, context.session);
+                return;
+              }
+              virtual_hid_device_service_clients_manager_->async_check_status_changed(peer_id);
+            },
+            .session_ended = [this](const auto& context, const auto& error) {
+              const auto peer_id = *context.peer;
+              const auto session = sessions_.find(peer_id);
+              if (session == sessions_.end() || session->second != context.session) {
+                return;
+              }
 
-              start_create_server_retry_timer();
-            });
-          }
-        },
-        .session_started = [this](const auto& context, const auto&) {
-          const auto peer_id = *context.peer;
-          sessions_.insert_or_assign(peer_id, context.session);
-          logger::get_logger()->debug("virtual_hid_device_service_server: peer_connected ({0})", peer_id);
-          virtual_hid_device_service_clients_manager_->create_client(peer_id);
-          virtual_hid_device_service_clients_manager_->async_check_status_changed(peer_id);
-        },
-        .session_ended = [this](const auto& context, const auto& error) {
-          const auto peer_id = *context.peer;
-          const auto session = sessions_.find(peer_id);
-          if (session == sessions_.end() || session->second != context.session) {
-            return;
-          }
+              sessions_.erase(session);
+              logger::get_logger()->debug("virtual_hid_device_service_server: peer_closed ({0}): {1}",
+                                          peer_id, error.message());
+              virtual_hid_device_service_clients_manager_->erase_client(peer_id);
+            },
+            // .peer_error_occurred is omitted because .session_ended already logs
+            // the I/O error that closed the peer.
+            .received = [](auto peer_id, const auto&) {
+              // The service accepts client commands through request_received so it can reply.
+              logger::get_logger()->debug("virtual_hid_device_service_server: ignored unsolicited message ({0})", peer_id);
+            },
+            .request_received = [this](auto target, auto&& buffer) {
+              const auto peer_id = target.peer();
+              if (!sessions_.contains(peer_id)) {
+                return;
+              }
+              auto respond_empty = [this, target] {
+                if (server_) {
+                  respond(target, {});
+                }
+              };
 
-          sessions_.erase(session);
-          logger::get_logger()->debug("virtual_hid_device_service_server: peer_closed ({0}): {1}",
-                                      peer_id, error.message());
-          virtual_hid_device_service_clients_manager_->erase_client(peer_id);
-        },
-        // .peer_error_occurred is omitted because .session_ended already logs
-        // the I/O error that closed the peer.
-        .received = [](auto peer_id, const auto&) {
-          // The service accepts client commands through request_received so it can reply.
-          logger::get_logger()->debug("virtual_hid_device_service_server: ignored unsolicited message ({0})", peer_id);
-        },
-        .request_received = [this](auto target, auto&& buffer) {
-          const auto peer_id = target.peer();
-          if (!sessions_.contains(peer_id)) {
-            return;
-          }
-          auto respond_empty = [this, target] {
-            if (server_) {
-              respond(target, {});
-            }
-          };
-
-          if (buffer->empty()) {
-            logger::get_logger()->error("virtual_hid_device_service_server: payload is empty");
-            respond_empty();
-            return;
-          }
-
-          size_t offset = 0;
-
-          //
-          // Read common data
-          //
-          // buffer[0]: client_protocol_version[0]
-          // buffer[1]: client_protocol_version[1]
-          // buffer[2]: pqrs::karabiner::driverkit::virtual_hid_device_service::request
-
-          pqrs::karabiner::driverkit::client_protocol_version::value_t received_client_protocol_version(0);
-          if (!read_data(*buffer, offset, received_client_protocol_version)) {
-            logger::get_logger()->error("virtual_hid_device_service_server: payload is not enough");
-            respond_empty();
-            return;
-          }
-
-          pqrs::karabiner::driverkit::virtual_hid_device_service::request request{};
-          if (!read_data(*buffer, offset, request)) {
-            logger::get_logger()->error("virtual_hid_device_service_server: payload is not enough");
-            respond_empty();
-            return;
-          }
-
-          //
-          // Check client protocol version
-          //
-
-          if (received_client_protocol_version != pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version) {
-            logger::get_logger()->warn("client protocol version is mismatched: expected: {0}, actual: {1}",
-                                       type_safe::get(pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version),
-                                       type_safe::get(received_client_protocol_version));
-            respond_empty();
-            return;
-          }
-
-          //
-          // Handle request
-          //
-
-          switch (request) {
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_keyboard_initialize: {
-              logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_keyboard_initialize",
-                                          peer_id);
-
-              auto payload_size = buffer->size() - offset;
-              if (sizeof(pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters) != payload_size) {
-                logger::get_logger()->warn("virtual_hid_device_service_server: received: virtual_hid_keyboard_initialize buffer size error");
+              if (buffer->empty()) {
+                logger::get_logger()->error("virtual_hid_device_service_server: payload is empty");
                 respond_empty();
                 return;
               }
 
-              pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
-              std::memcpy(std::addressof(parameters),
-                          buffer->data() + offset,
-                          sizeof(parameters));
+              size_t offset = 0;
 
-              virtual_hid_device_service_clients_manager_->initialize_keyboard(peer_id,
-                                                                               parameters);
-              break;
-            }
+              //
+              // Read common data
+              //
+              // buffer[0]: client_protocol_version[0]
+              // buffer[1]: client_protocol_version[1]
+              // buffer[2]: pqrs::karabiner::driverkit::virtual_hid_device_service::request
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_keyboard_terminate:
-              logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_keyboard_terminate",
-                                          peer_id);
+              pqrs::karabiner::driverkit::client_protocol_version::value_t received_client_protocol_version(0);
+              if (!read_data(*buffer, offset, received_client_protocol_version)) {
+                logger::get_logger()->error("virtual_hid_device_service_server: payload is not enough");
+                respond_empty();
+                return;
+              }
 
-              virtual_hid_device_service_clients_manager_->terminate_keyboard(peer_id);
-              break;
+              pqrs::karabiner::driverkit::virtual_hid_device_service::request request{};
+              if (!read_data(*buffer, offset, request)) {
+                logger::get_logger()->error("virtual_hid_device_service_server: payload is not enough");
+                respond_empty();
+                return;
+              }
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_keyboard_reset:
-              virtual_hid_device_service_clients_manager_->virtual_hid_keyboard_reset(peer_id);
-              break;
+              //
+              // Check client protocol version
+              //
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_pointing_initialize: {
-              logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_pointing_initialize",
-                                          peer_id);
+              if (received_client_protocol_version != pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version) {
+                logger::get_logger()->warn("client protocol version is mismatched: expected: {0}, actual: {1}",
+                                           type_safe::get(pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version),
+                                           type_safe::get(received_client_protocol_version));
+                respond_empty();
+                return;
+              }
 
-              virtual_hid_device_service_clients_manager_->initialize_pointing(peer_id);
-              break;
-            }
+              //
+              // Handle request
+              //
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_pointing_terminate:
-              logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_pointing_terminate",
-                                          peer_id);
+              switch (request) {
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_keyboard_initialize: {
+                  logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_keyboard_initialize",
+                                              peer_id);
 
-              virtual_hid_device_service_clients_manager_->terminate_pointing(peer_id);
-              break;
+                  auto payload_size = buffer->size() - offset;
+                  if (sizeof(pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters) != payload_size) {
+                    logger::get_logger()->warn("virtual_hid_device_service_server: received: virtual_hid_keyboard_initialize buffer size error");
+                    respond_empty();
+                    return;
+                  }
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_pointing_reset:
-              virtual_hid_device_service_clients_manager_->virtual_hid_pointing_reset(peer_id);
-              break;
+                  pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
+                  std::memcpy(std::addressof(parameters),
+                              buffer->data() + offset,
+                              sizeof(parameters));
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_keyboard_input_report:
-              virtual_hid_device_service_clients_manager_->post_keyboard_report(
-                  peer_id,
-                  buffer,
-                  offset,
-                  pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
-                  "virtual_hid_keyboard_post_report(keyboard_input)",
-                  sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::keyboard_input));
-              respond_empty();
-              return;
+                  virtual_hid_device_service_clients_manager_->initialize_keyboard(peer_id,
+                                                                                   parameters);
+                  break;
+                }
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_consumer_input_report:
-              virtual_hid_device_service_clients_manager_->post_keyboard_report(
-                  peer_id,
-                  buffer,
-                  offset,
-                  pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
-                  "virtual_hid_keyboard_post_report(consumer_input)",
-                  sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::consumer_input));
-              respond_empty();
-              return;
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_keyboard_terminate:
+                  logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_keyboard_terminate",
+                                              peer_id);
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_apple_vendor_keyboard_input_report:
-              virtual_hid_device_service_clients_manager_->post_keyboard_report(
-                  peer_id,
-                  buffer,
-                  offset,
-                  pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
-                  "virtual_hid_keyboard_post_report(apple_vendor_keyboard_input)",
-                  sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::apple_vendor_keyboard_input));
-              respond_empty();
-              return;
+                  virtual_hid_device_service_clients_manager_->terminate_keyboard(peer_id);
+                  break;
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_apple_vendor_top_case_input_report:
-              virtual_hid_device_service_clients_manager_->post_keyboard_report(
-                  peer_id,
-                  buffer,
-                  offset,
-                  pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
-                  "virtual_hid_keyboard_post_report(apple_vendor_top_case_input)",
-                  sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::apple_vendor_top_case_input));
-              respond_empty();
-              return;
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_keyboard_reset:
+                  virtual_hid_device_service_clients_manager_->virtual_hid_keyboard_reset(peer_id);
+                  break;
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_generic_desktop_input_report:
-              virtual_hid_device_service_clients_manager_->post_keyboard_report(
-                  peer_id,
-                  buffer,
-                  offset,
-                  pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
-                  "virtual_hid_keyboard_post_report(generic_desktop_input)",
-                  sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::generic_desktop_input));
-              respond_empty();
-              return;
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_pointing_initialize: {
+                  logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_pointing_initialize",
+                                              peer_id);
 
-            case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_pointing_input_report:
-              virtual_hid_device_service_clients_manager_->post_pointing_report(
-                  peer_id,
-                  buffer,
-                  offset,
-                  pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_pointing_post_report,
-                  "virtual_hid_pointing_post_report(pointing_input)",
-                  sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::pointing_input));
-              respond_empty();
-              return;
+                  virtual_hid_device_service_clients_manager_->initialize_pointing(peer_id);
+                  break;
+                }
 
-            default:
-              logger::get_logger()->warn("virtual_hid_device_service_server: unknown request");
-              respond_empty();
-              return;
-          }
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_pointing_terminate:
+                  logger::get_logger()->debug("peer_id:{0} received request::virtual_hid_pointing_terminate",
+                                              peer_id);
 
-          if (server_) {
-            respond(target, virtual_hid_device_service_clients_manager_->make_response(peer_id));
-          }
+                  virtual_hid_device_service_clients_manager_->terminate_pointing(peer_id);
+                  break;
+
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::virtual_hid_pointing_reset:
+                  virtual_hid_device_service_clients_manager_->virtual_hid_pointing_reset(peer_id);
+                  break;
+
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_keyboard_input_report:
+                  virtual_hid_device_service_clients_manager_->post_keyboard_report(
+                      peer_id,
+                      buffer,
+                      offset,
+                      pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
+                      "virtual_hid_keyboard_post_report(keyboard_input)",
+                      sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::keyboard_input));
+                  respond_empty();
+                  return;
+
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_consumer_input_report:
+                  virtual_hid_device_service_clients_manager_->post_keyboard_report(
+                      peer_id,
+                      buffer,
+                      offset,
+                      pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
+                      "virtual_hid_keyboard_post_report(consumer_input)",
+                      sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::consumer_input));
+                  respond_empty();
+                  return;
+
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_apple_vendor_keyboard_input_report:
+                  virtual_hid_device_service_clients_manager_->post_keyboard_report(
+                      peer_id,
+                      buffer,
+                      offset,
+                      pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
+                      "virtual_hid_keyboard_post_report(apple_vendor_keyboard_input)",
+                      sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::apple_vendor_keyboard_input));
+                  respond_empty();
+                  return;
+
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_apple_vendor_top_case_input_report:
+                  virtual_hid_device_service_clients_manager_->post_keyboard_report(
+                      peer_id,
+                      buffer,
+                      offset,
+                      pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
+                      "virtual_hid_keyboard_post_report(apple_vendor_top_case_input)",
+                      sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::apple_vendor_top_case_input));
+                  respond_empty();
+                  return;
+
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_generic_desktop_input_report:
+                  virtual_hid_device_service_clients_manager_->post_keyboard_report(
+                      peer_id,
+                      buffer,
+                      offset,
+                      pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_keyboard_post_report,
+                      "virtual_hid_keyboard_post_report(generic_desktop_input)",
+                      sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::generic_desktop_input));
+                  respond_empty();
+                  return;
+
+                case pqrs::karabiner::driverkit::virtual_hid_device_service::request::post_pointing_input_report:
+                  virtual_hid_device_service_clients_manager_->post_pointing_report(
+                      peer_id,
+                      buffer,
+                      offset,
+                      pqrs::karabiner::driverkit::virtual_hid_device_driver::user_client_method::virtual_hid_pointing_post_report,
+                      "virtual_hid_pointing_post_report(pointing_input)",
+                      sizeof(pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::pointing_input));
+                  respond_empty();
+                  return;
+
+                default:
+                  logger::get_logger()->warn("virtual_hid_device_service_server: unknown request");
+                  respond_empty();
+                  return;
+              }
+
+              if (server_) {
+                respond(target, virtual_hid_device_service_clients_manager_->make_response(peer_id));
+              }
+            },
         },
     });
+    if (!result) {
+      return std::unexpected(result.error());
+    }
+    server_ = std::move(*result);
+    return {};
   }
 
-  bool prepare_socket_directories() const {
-    return create_rootonly_directory();
-  }
-
-  void start_create_server_retry_timer() {
+  void schedule_create_server_retry() {
     logger::get_logger()->debug("virtual_hid_device_service_server: retry create_server");
-
-    create_server_retry_timer_.start(
+    // A timer starts with an immediate tick. Use a delayed one-shot task so a
+    // persistent failure cannot restart that tick in a tight loop.
+    create_server_retry_task_.debounce_after(
         [this] {
-          create_server();
+          if (auto created = create_server(); !created) {
+            logger::get_logger()->error("virtual_hid_device_service_server: could not recreate server: {0}",
+                                        make_error_message(created.error()));
+          }
         },
-        std::chrono::milliseconds(1000));
+        std::chrono::seconds(1));
   }
 
   void respond(const pqrs::unix_domain_stream::server::request& target,
@@ -440,13 +483,12 @@ private:
         sessions_.at(peer_id)));
   }
 
+  const std::filesystem::path socket_file_path_;
+  const pqrs::unix_domain_stream::server_options options_;
   std::unique_ptr<virtual_hid_device_service_clients_manager> virtual_hid_device_service_clients_manager_;
   std::unique_ptr<pqrs::unix_domain_stream::server> server_;
   std::unordered_map<pqrs::unix_domain_stream::peer_id, pqrs::unix_domain_stream::session_id> sessions_;
 
-  pqrs::signal_slot::scoped_connection server_connection_;
-  pqrs::signal_slot::scoped_connection status_connection_;
-
   // Construct after potentially throwing members; destruction requires detach.
-  pqrs::dispatcher::extra::timer create_server_retry_timer_{*this};
+  pqrs::dispatcher::extra::debounced_task create_server_retry_task_{*this};
 };

@@ -1,15 +1,17 @@
 #pragma once
 
+#include "io_service_client.hpp"
 #include "logger.hpp"
 #include <algorithm>
 #include <array>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
-#include <pqrs/signal_slot/scoped_connection.hpp>
-#include <pqrs/signal_slot/signal.hpp>
 #include <pqrs/unix_domain_stream.hpp>
+#include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -20,11 +22,35 @@ private:
   pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  pqrs::signal_slot::signal<void(pqrs::unix_domain_stream::peer_id, const std::vector<uint8_t>&)> status_changed;
+  struct handlers final {
+    std::function<void(pqrs::unix_domain_stream::peer_id, const std::vector<uint8_t>&)> status_changed;
+  };
 
-  explicit virtual_hid_device_service_clients_manager(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher)
-      : dispatcher_client(weak_dispatcher) {
-    dispatcher_client_constructor_exception_guard_.initialize();
+  using make_error = io_service_client::make_error;
+
+  [[nodiscard]] static std::string_view make_error_message(make_error error) noexcept {
+    return io_service_client::make_error_message(error);
+  }
+
+  struct make_parameters final {
+    std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+    virtual_hid_device_service_clients_manager::handlers handlers{};
+  };
+
+  // The manager is ready to create client entries on the supplied dispatcher.
+  // Each entry automatically starts native monitoring and readiness polling.
+  // Keep the dispatcher alive through destruction. Allocation failures may throw.
+  [[nodiscard]] static std::expected<std::unique_ptr<virtual_hid_device_service_clients_manager>, make_error> make(make_parameters parameters) {
+    auto dispatcher = parameters.dispatcher.lock();
+    if (!dispatcher) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    auto result = std::unique_ptr<virtual_hid_device_service_clients_manager>(
+        new virtual_hid_device_service_clients_manager(dispatcher, std::move(parameters.handlers)));
+    if (!result->attached()) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    return result;
   }
 
   ~virtual_hid_device_service_clients_manager() override {
@@ -34,10 +60,8 @@ public:
   }
 
   // This method needs to be called in the dispatcher thread.
-  void create_client(pqrs::unix_domain_stream::peer_id peer_id) {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+  [[nodiscard]] std::expected<void, make_error> create_client(pqrs::unix_domain_stream::peer_id peer_id) {
+    require_dispatcher_thread(__func__);
 
     auto log_label = fmt::format("peer_id:{0}", peer_id);
 
@@ -45,29 +69,32 @@ public:
       logger::get_logger()->debug(
           "{0} client already exists",
           log_label);
-      return;
+      return {};
     }
 
-    auto entry = std::make_unique<client_entry>(
-        weak_dispatcher_,
-        log_label,
-        [this, peer_id](const auto& response) {
-          status_changed(peer_id,
-                         response);
-        });
+    auto entry = client_entry::make({
+        .dispatcher = weak_dispatcher_,
+        .log_label = log_label,
+        .status_handler = [this, peer_id](const auto& response) {
+          auto callbacks = callbacks_;
+          if (callbacks->status_changed) { callbacks->status_changed(peer_id, response); }
+        },
+    });
 
-    client_entries_[peer_id] = std::move(entry);
+    if (!entry) {
+      return std::unexpected(entry.error());
+    }
+    client_entries_[peer_id] = std::move(*entry);
 
     logger::get_logger()->debug("{0} virtual_hid_device_service_clients_manager client is added (size: {1})",
                                 log_label,
                                 client_entries_.size());
+    return {};
   }
 
   // This method needs to be called in the dispatcher thread.
   void async_check_status_changed(pqrs::unix_domain_stream::peer_id peer_id) {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -77,9 +104,7 @@ public:
 
   // This method needs to be called in the dispatcher thread.
   void erase_client(pqrs::unix_domain_stream::peer_id peer_id) {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     auto log_label = fmt::format("peer_id:{0}", peer_id);
 
@@ -92,9 +117,7 @@ public:
 
   void initialize_keyboard(pqrs::unix_domain_stream::peer_id peer_id,
                            const pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters& parameters) {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -103,9 +126,7 @@ public:
   }
 
   void terminate_keyboard(pqrs::unix_domain_stream::peer_id peer_id) {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -114,9 +135,7 @@ public:
   }
 
   void initialize_pointing(pqrs::unix_domain_stream::peer_id peer_id) {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -125,9 +144,7 @@ public:
   }
 
   void terminate_pointing(pqrs::unix_domain_stream::peer_id peer_id) {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -137,9 +154,7 @@ public:
 
   // This method needs to be called in the dispatcher thread.
   void virtual_hid_keyboard_reset(pqrs::unix_domain_stream::peer_id peer_id) const {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -151,9 +166,7 @@ public:
 
   // This method needs to be called in the dispatcher thread.
   void virtual_hid_pointing_reset(pqrs::unix_domain_stream::peer_id peer_id) const {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -165,9 +178,7 @@ public:
 
   // This method needs to be called in the dispatcher thread.
   std::vector<uint8_t> make_response(pqrs::unix_domain_stream::peer_id peer_id) const {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (auto it = client_entries_.find(peer_id);
         it != client_entries_.end()) {
@@ -214,48 +225,42 @@ public:
   }
 
 private:
+  virtual_hid_device_service_clients_manager(std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher, handlers callbacks)
+      : dispatcher_client(std::move(dispatcher)),
+        callbacks_(std::make_shared<const handlers>(std::move(callbacks))) {
+    dispatcher_client_constructor_exception_guard_.initialize();
+  }
+
+  void require_dispatcher_thread(const char* function) const {
+    if (!dispatcher_thread()) {
+      throw std::logic_error(fmt::format("{0} is called in wrong thread", function));
+    }
+  }
+
+  const pqrs::not_null_shared_ptr_t<const handlers> callbacks_;
+
   class client_entry final : public pqrs::dispatcher::dispatcher_client {
   private:
     // Keep the guard first so member initialization failures also detach.
     pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
   public:
-    client_entry(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher,
-                 const std::string& log_label,
-                 std::function<void(const std::vector<uint8_t>&)> status_handler)
-        : dispatcher_client(weak_dispatcher),
-          log_label_(log_label) {
-      dispatcher_client_constructor_exception_guard_.initialize(
-          [&] {
-            status_connection_ = status_changed_.connect(std::move(status_handler));
+    struct make_parameters final {
+      std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+      std::string log_label;
+      std::function<void(const std::vector<uint8_t>&)> status_handler;
+    };
 
-            no_virtual_devices_io_service_client_ = std::make_shared<io_service_client>(weak_dispatcher_,
-                                                                                        log_label);
-
-            no_virtual_devices_state_connection_ = no_virtual_devices_io_service_client_->state_changed.connect([this] {
-              check_status_changed();
-            });
-
-            no_virtual_devices_io_service_client_->async_start();
-
-            ready_timer_.start(
-                [this] {
-                  //
-                  // Query `ready` state to driver
-                  //
-
-                  if (auto client = virtual_hid_keyboard_io_service_client_.client) {
-                    client->async_virtual_hid_keyboard_ready();
-                  }
-                  if (auto client = virtual_hid_pointing_io_service_client_.client) {
-                    client->async_virtual_hid_pointing_ready();
-                  }
-                },
-                std::chrono::milliseconds(1000));
-          },
-          [this] {
-            cleanup();
-          });
+    [[nodiscard]] static std::expected<std::unique_ptr<client_entry>, make_error> make(make_parameters parameters) {
+      auto entry = std::unique_ptr<client_entry>(new client_entry(
+          std::move(parameters.dispatcher), std::move(parameters.log_label), std::move(parameters.status_handler)));
+      if (!entry->attached()) {
+        return std::unexpected(make_error::dispatcher_unavailable);
+      }
+      if (auto started = entry->start(); !started) {
+        return std::unexpected(started.error());
+      }
+      return entry;
     }
 
     ~client_entry() override {
@@ -265,11 +270,11 @@ private:
     }
 
     std::shared_ptr<io_service_client> get_virtual_hid_keyboard_io_service_client() const {
-      return virtual_hid_keyboard_io_service_client_.client;
+      return virtual_hid_keyboard_io_service_client_;
     }
 
     std::shared_ptr<io_service_client> get_virtual_hid_pointing_io_service_client() const {
-      return virtual_hid_pointing_io_service_client_.client;
+      return virtual_hid_pointing_io_service_client_;
     }
 
     //
@@ -279,10 +284,11 @@ private:
     void initialize_keyboard(const pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters& parameters) {
       enqueue_to_dispatcher([this, parameters] {
         // Destroy virtual_hid_keyboard_io_service_client_ if parameters is changed.
-        if (virtual_hid_keyboard_io_service_client_.client &&
+        if (virtual_hid_keyboard_io_service_client_ &&
             virtual_hid_keyboard_parameters_ != parameters) {
           logger::get_logger()->debug("destroy virtual_hid_keyboard_io_service_client_ due to parameter changes");
 
+          virtual_hid_keyboard_retry_task_.cancel();
           virtual_hid_keyboard_io_service_client_.reset();
         }
 
@@ -298,7 +304,7 @@ private:
       enqueue_to_dispatcher([this] {
         virtual_hid_keyboard_enabled_ = false;
 
-        ++virtual_hid_keyboard_client_generation_id_;
+        virtual_hid_keyboard_retry_task_.cancel();
         virtual_hid_keyboard_io_service_client_.reset();
 
         check_status_changed();
@@ -322,7 +328,7 @@ private:
       enqueue_to_dispatcher([this] {
         virtual_hid_pointing_enabled_ = false;
 
-        ++virtual_hid_pointing_client_generation_id_;
+        virtual_hid_pointing_retry_task_.cancel();
         virtual_hid_pointing_io_service_client_.reset();
 
         check_status_changed();
@@ -357,22 +363,46 @@ private:
     }
 
   private:
-    struct subscribed_io_service_client final {
-      std::shared_ptr<io_service_client> client;
-      pqrs::signal_slot::scoped_connection state_connection;
-      pqrs::signal_slot::scoped_connection opened_connection;
+    client_entry(std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher,
+                 std::string log_label,
+                 std::function<void(const std::vector<uint8_t>&)> status_handler)
+        : dispatcher_client(std::move(dispatcher)),
+          log_label_(std::move(log_label)), status_handler_(std::move(status_handler)) {
+      dispatcher_client_constructor_exception_guard_.initialize();
+    }
 
-      void reset() noexcept {
-        opened_connection.reset();
-        state_connection.reset();
-        client.reset();
+    [[nodiscard]] std::expected<void, make_error> start() {
+      auto client = io_service_client::make({
+          .dispatcher = weak_dispatcher_,
+          .log_label = log_label_,
+          .handlers = {.state_changed = [this] {
+            check_status_changed();
+          }},
+      });
+      if (!client) {
+        return std::unexpected(client.error());
       }
-    };
+      no_virtual_devices_io_service_client_ = std::move(*client);
+      ready_timer_.start(
+          [this] {
+            if (auto client = virtual_hid_keyboard_io_service_client_) {
+              client->async_virtual_hid_keyboard_ready();
+            }
+            if (auto client = virtual_hid_pointing_io_service_client_) {
+              client->async_virtual_hid_pointing_ready();
+            }
+          },
+          std::chrono::milliseconds(1000));
+      if (!ready_timer_.enabled()) {
+        return std::unexpected(make_error::dispatcher_unavailable);
+      }
+      return {};
+    }
 
     // This method is executed in the dispatcher thread after detaching.
     void cleanup() noexcept {
-      status_connection_.reset();
-      no_virtual_devices_state_connection_.reset();
+      virtual_hid_keyboard_retry_task_.cancel();
+      virtual_hid_pointing_retry_task_.cancel();
       virtual_hid_pointing_io_service_client_.reset();
       virtual_hid_keyboard_io_service_client_.reset();
       no_virtual_devices_io_service_client_ = nullptr;
@@ -385,11 +415,11 @@ private:
       //
 
       if (virtual_hid_keyboard_enabled_) {
-        if (!virtual_hid_keyboard_ready() &&
-            !virtual_hid_keyboard_io_service_client_.client) {
+        if (!virtual_hid_keyboard_io_service_client_) {
           create_virtual_hid_keyboard_client();
         }
       } else {
+        virtual_hid_keyboard_retry_task_.cancel();
         virtual_hid_keyboard_io_service_client_.reset();
       }
 
@@ -398,11 +428,11 @@ private:
       //
 
       if (virtual_hid_pointing_enabled_) {
-        if (!virtual_hid_pointing_ready() &&
-            !virtual_hid_pointing_io_service_client_.client) {
+        if (!virtual_hid_pointing_io_service_client_) {
           create_virtual_hid_pointing_client();
         }
       } else {
+        virtual_hid_pointing_retry_task_.cancel();
         virtual_hid_pointing_io_service_client_.reset();
       }
     }
@@ -411,7 +441,7 @@ private:
     void create_virtual_hid_keyboard_client() {
       create_virtual_hid_client(
           virtual_hid_keyboard_io_service_client_,
-          virtual_hid_keyboard_client_generation_id_,
+          virtual_hid_keyboard_retry_task_,
           [this](auto client) {
             client->async_virtual_hid_keyboard_initialize(virtual_hid_keyboard_parameters_);
           },
@@ -428,7 +458,7 @@ private:
     void create_virtual_hid_pointing_client() {
       create_virtual_hid_client(
           virtual_hid_pointing_io_service_client_,
-          virtual_hid_pointing_client_generation_id_,
+          virtual_hid_pointing_retry_task_,
           [](auto client) {
             client->async_virtual_hid_pointing_initialize();
           },
@@ -443,61 +473,56 @@ private:
 
     // This method is executed in the dispatcher thread.
     template <typename InitializeClient, typename IsEnabled, typename IsReady>
-    void create_virtual_hid_client(subscribed_io_service_client& subscription,
-                                   int& client_generation_id,
+    void create_virtual_hid_client(std::shared_ptr<io_service_client>& target,
+                                   pqrs::dispatcher::extra::debounced_task& retry_task,
                                    InitializeClient initialize_client,
                                    IsEnabled is_enabled,
                                    IsReady is_ready,
                                    const char* recreate_log_message) {
-      ++client_generation_id;
-
-      auto client = std::make_shared<io_service_client>(weak_dispatcher_,
-                                                        log_label_);
-      auto state_connection = client->state_changed.connect([this] {
-        check_status_changed();
+      auto client = io_service_client::make({
+          .dispatcher = weak_dispatcher_,
+          .log_label = log_label_,
+          .handlers = {
+              .opened = [&target, initialize_client](io_service_client& opened) {
+                if (auto client = target; client && client.get() == &opened) {
+                  initialize_client(client);
+                }
+              },
+              .state_changed = [this] {
+                check_status_changed();
+              },
+          },
       });
-      auto opened_connection = client->opened.connect([weak_client = std::weak_ptr<io_service_client>(client),
-                                                       initialize_client] {
-        if (auto client = weak_client.lock()) {
-          initialize_client(client);
-        }
-      });
+      if (client) {
+        target = std::move(*client);
+      } else {
+        logger::get_logger()->error("{0} could not create io_service_client: {1}",
+                                    log_label_, io_service_client::make_error_message(client.error()));
+      }
 
-      client->async_start();
-
-      subscription.client = std::move(client);
-      subscription.state_connection = std::move(state_connection);
-      subscription.opened_connection = std::move(opened_connection);
-
-      enqueue_to_dispatcher(
+      retry_task.debounce_after(
           [this,
-           subscription_ptr = &subscription,
-           client_generation_id_ptr = &client_generation_id,
-           generation_id = client_generation_id,
+           target_ptr = &target,
            is_enabled,
            is_ready,
            recreate_log_message] {
-            if (generation_id != *client_generation_id_ptr) {
-              return;
-            }
-
             if (is_enabled() &&
                 !is_ready()) {
               logger::get_logger()->debug(recreate_log_message);
 
-              subscription_ptr->reset();
+              target_ptr->reset();
               setup_virtual_hid_devices();
             }
           },
-          when_now() + std::chrono::milliseconds(5000));
+          std::chrono::seconds(5));
     }
 
     // This method is executed in the dispatcher thread.
     bool virtual_hid_keyboard_ready() const {
       std::optional<bool> ready;
 
-      if (virtual_hid_keyboard_io_service_client_.client) {
-        ready = virtual_hid_keyboard_io_service_client_.client->get_virtual_hid_keyboard_ready();
+      if (virtual_hid_keyboard_io_service_client_) {
+        ready = virtual_hid_keyboard_io_service_client_->get_virtual_hid_keyboard_ready();
       }
 
       return ready.value_or(false);
@@ -507,8 +532,8 @@ private:
     bool virtual_hid_pointing_ready() const {
       std::optional<bool> ready;
 
-      if (virtual_hid_pointing_io_service_client_.client) {
-        ready = virtual_hid_pointing_io_service_client_.client->get_virtual_hid_pointing_ready();
+      if (virtual_hid_pointing_io_service_client_) {
+        ready = virtual_hid_pointing_io_service_client_->get_virtual_hid_pointing_ready();
       }
 
       return ready.value_or(false);
@@ -529,31 +554,30 @@ private:
 
       if (last_response_ != response) {
         last_response_ = response;
-        status_changed_(response);
+        if (status_handler_) { status_handler_(response); }
       }
     }
 
     std::string log_label_;
-    pqrs::signal_slot::signal<void(const std::vector<uint8_t>&)> status_changed_;
-    pqrs::signal_slot::scoped_connection status_connection_;
+    const std::function<void(const std::vector<uint8_t>&)> status_handler_;
 
     std::shared_ptr<io_service_client> no_virtual_devices_io_service_client_;
-    pqrs::signal_slot::scoped_connection no_virtual_devices_state_connection_;
-    subscribed_io_service_client virtual_hid_keyboard_io_service_client_;
-    subscribed_io_service_client virtual_hid_pointing_io_service_client_;
+
+    std::shared_ptr<io_service_client> virtual_hid_keyboard_io_service_client_;
+    std::shared_ptr<io_service_client> virtual_hid_pointing_io_service_client_;
     std::optional<std::vector<uint8_t>> last_response_;
 
     // virtual_hid_keyboard
-    int virtual_hid_keyboard_client_generation_id_{0};
     bool virtual_hid_keyboard_enabled_{false};
     pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters virtual_hid_keyboard_parameters_;
 
     // virtual_hid_pointing
-    int virtual_hid_pointing_client_generation_id_{0};
     bool virtual_hid_pointing_enabled_{false};
 
     // Construct after potentially throwing members; destruction requires detach.
     pqrs::dispatcher::extra::timer ready_timer_{*this};
+    pqrs::dispatcher::extra::debounced_task virtual_hid_keyboard_retry_task_{*this};
+    pqrs::dispatcher::extra::debounced_task virtual_hid_pointing_retry_task_{*this};
   };
 
   template <typename GetIoServiceClient>
@@ -564,9 +588,7 @@ private:
                    const char* report_name,
                    size_t expected_size,
                    GetIoServiceClient get_io_service_client) const {
-    if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", __func__));
-    }
+    require_dispatcher_thread(__func__);
 
     if (!buffer ||
         report_offset > buffer->size()) {

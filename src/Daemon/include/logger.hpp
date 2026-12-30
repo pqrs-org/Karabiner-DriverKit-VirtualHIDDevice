@@ -20,10 +20,7 @@ public:
     // Fallback
     //
 
-    static std::shared_ptr<spdlog::logger> stdout_logger;
-    if (!stdout_logger) {
-      stdout_logger = pqrs::spdlog::factory::make_stdout_logger_mt("client");
-    }
+    static const auto stdout_logger = pqrs::spdlog::factory::make_stdout_logger_mt("client");
 
     return stdout_logger;
   }

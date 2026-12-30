@@ -8,7 +8,6 @@
 #include "../types.hpp"
 #include "asio_helper.hpp"
 #include "async_operations.hpp"
-#include "handler_signal.hpp"
 #include "operation_deadline.hpp"
 #include "protocol.hpp"
 #include <algorithm>
@@ -26,6 +25,10 @@ namespace pqrs::unix_domain_stream::impl {
 class peer final : public dispatcher::dispatcher_client,
                    public std::enable_shared_from_this<peer> {
 private:
+  struct construction_token final {
+    explicit construction_token() = default;
+  };
+
   // Keep the guard first so member initialization failures also detach.
   pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
@@ -68,17 +71,48 @@ public:
     std::function<void(const asio::error_code&)> closed{};
   };
 
-  void set_handlers(handlers&& callbacks) {
-    subscription_ = notifications_.connect(std::move(callbacks));
+  struct make_parameters final {
+    std::weak_ptr<dispatcher::dispatcher> dispatcher;
+    asio::local::stream_protocol::socket socket;
+    common_options options{};
+    not_null_shared_ptr_t<std::atomic_size_t> total_pending_receive_count{std::make_shared<std::atomic_size_t>(0)};
+    not_null_shared_ptr_t<async_operations> operations{std::make_shared<async_operations>()};
+    // Called synchronously before I/O starts; the builder is not retained.
+    // The weak reference and session identify this peer in its handlers.
+    std::function<handlers(std::weak_ptr<peer>, session_id)> make_handlers{};
+  };
+
+  // Own the peer and install its handlers before publishing work to the socket
+  // executor. Create on that executor or before running it if handlers refer to
+  // an owning variable that is assigned from the result.
+  [[nodiscard]] static not_null_shared_ptr_t<peer> make(make_parameters parameters) {
+    not_null_shared_ptr_t<peer> result(std::make_shared<peer>(
+        construction_token{}, parameters.dispatcher, std::move(parameters.socket),
+        parameters.options, parameters.total_pending_receive_count, parameters.operations));
+    try {
+      if (parameters.make_handlers) {
+        result->callbacks_ = std::make_shared<const handlers>(
+            parameters.make_handlers(make_weak(result), result->get_session_id()));
+      }
+      result->start();
+    } catch (...) {
+      // No I/O was published if handler construction or posting startup failed.
+      // Close directly before releasing the unpublished peer.
+      result->close_socket();
+      throw;
+    }
+    return result;
   }
 
   peer(const peer&) = delete;
 
-  peer(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
+  // Public only for make_shared; the private token restricts construction to make.
+  peer(construction_token,
+       std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
        asio::local::stream_protocol::socket socket,
        const common_options& options,
-       const not_null_shared_ptr_t<std::atomic_size_t>& total_pending_receive_count = std::make_shared<std::atomic_size_t>(0),
-       not_null_shared_ptr_t<async_operations> operations = std::make_shared<async_operations>())
+       const not_null_shared_ptr_t<std::atomic_size_t>& total_pending_receive_count,
+       not_null_shared_ptr_t<async_operations> operations)
       : dispatcher_client(weak_dispatcher),
         operations_(std::move(operations)),
         socket_(std::move(socket)),
@@ -107,16 +141,6 @@ public:
     }
 
     return std::make_shared<receive_reservation>(pending_receive_count_, total_pending_receive_count_);
-  }
-
-  void async_start() {
-    asio::post(socket_.get_executor(),
-               operations_->track([self = shared_from_this()] {
-                 self->start_ready_deadline();
-                 self->start_heartbeat_timer();
-                 self->refresh_heartbeat_deadline();
-                 self->read_header();
-               }));
   }
 
   struct session_state final {
@@ -152,7 +176,7 @@ public:
     }
 
     enqueue_to_dispatcher([this, error_code] {
-      notifications_.emit(&handlers::error_occurred, error_code);
+      notify(&handlers::error_occurred, error_code);
     });
 
     close(error_code);
@@ -235,6 +259,16 @@ public:
   }
 
 private:
+  void start() {
+    asio::post(socket_.get_executor(),
+               operations_->track([self = shared_from_this()] {
+                 self->start_ready_deadline();
+                 self->start_heartbeat_timer();
+                 self->refresh_heartbeat_deadline();
+                 self->read_header();
+               }));
+  }
+
   friend class peer_test_access;
 
   struct queued_frame final {
@@ -247,17 +281,21 @@ private:
     }
   };
 
-  handler_signal<handlers,
-                 &handlers::ready,
-                 &handlers::received,
-                 &handlers::request_received,
-                 &handlers::response_received,
-                 &handlers::health_check_response_received,
-                 &handlers::transport_closed,
-                 &handlers::error_occurred,
-                 &handlers::closed>
-      notifications_;
-  signal_slot::scoped_connection subscription_;
+  template <typename Handler, typename... Args>
+  void notify(Handler handlers::* member, const Args&... args) const {
+    // Installed once before startup, then read on both the socket executor and
+    // dispatcher. Retain the immutable group across invocation: a dispatcher
+    // callback can release the final owner of an already closed peer.
+    auto callbacks = callbacks_;
+    if (callbacks) {
+      if (const auto& callback = callbacks.get()->*member) {
+        // Preserve the existing propagation of internal handler exceptions.
+        callback(args...);
+      }
+    }
+  }
+
+  std::shared_ptr<const handlers> callbacks_;
 
   // Called on the socket executor.
   void start_heartbeat_timer() {
@@ -298,7 +336,7 @@ private:
     ready_deadline_.cancel();
 
     enqueue_to_dispatcher([this] {
-      notifications_.emit(&handlers::ready);
+      notify(&handlers::ready);
     });
   }
 
@@ -401,7 +439,7 @@ private:
                            }
                            self->ensure_ready();
                            self->enqueue_to_dispatcher([p = self.get(), delivery = std::move(*delivery)] {
-                             p->notifications_.emit(&handlers::received, delivery);
+                             p->notify(&handlers::received, delivery);
                            });
                            break;
                          }
@@ -422,12 +460,12 @@ private:
                              }
                              self->ensure_ready();
                              self->enqueue_to_dispatcher([p = self.get(), request_id, delivery = std::move(*delivery)] {
-                               p->notifications_.emit(&handlers::request_received, request_id, delivery);
+                               p->notify(&handlers::request_received, request_id, delivery);
                              });
                            } else {
                              self->ensure_ready();
                              auto data = std::span<const uint8_t>(self->read_body_).subspan(protocol::request_body_prefix_size);
-                             self->notifications_.emit(&handlers::response_received, request_id, data);
+                             self->notify(&handlers::response_received, request_id, data);
                            }
                            break;
                          }
@@ -444,7 +482,7 @@ private:
                            return;
 
                          case protocol::message_type::health_check_response:
-                           self->notifications_.emit(&handlers::health_check_response_received);
+                           self->notify(&handlers::health_check_response_received);
                            break;
 
                          default:
@@ -548,9 +586,9 @@ private:
     close_socket();
 
     if (socket_was_open) {
-      notifications_.emit(&handlers::transport_closed, request_error);
+      notify(&handlers::transport_closed, request_error);
       enqueue_to_dispatcher([this, request_error] {
-        notifications_.emit(&handlers::closed, request_error);
+        notify(&handlers::closed, request_error);
       });
     }
   }

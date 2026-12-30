@@ -1,6 +1,8 @@
 #include "client_lifecycle_test.hpp"
-#include "io_service_client.hpp"
+#include "io_service_test.hpp"
+#include "service_factory_test.hpp"
 #include "virtual_hid_device_service_clients_manager.hpp"
+#include "virtual_hid_device_service_server.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <future>
@@ -86,15 +88,18 @@ int main(int argc, char* argv[]) {
   // Initialize the logger before injecting allocation failures.
   static_cast<void>(logger::get_logger());
 
-  bool passed = true;
+  bool passed = service_factory_test::check_errors(dispatcher);
+  passed &= service_factory_test::check_retry();
+  passed &= service_factory_test::check_native_cleanup(dispatcher);
+  passed &= service_factory_test::check_device_recreation();
   passed &= check_constructor("public client", [&] {
     return pqrs::karabiner::driverkit::virtual_hid_device_service::client::make({.dispatcher = dispatcher}).value();
   });
   passed &= check_constructor("io_service_client", [&] {
-    return std::make_unique<io_service_client>(dispatcher, log_label);
+    return io_service_client::make({.dispatcher = dispatcher, .log_label = log_label, .service_name = "org.pqrs.test.driverkit.missing"}).value();
   });
   passed &= check_constructor("clients_manager", [&] {
-    return std::make_unique<virtual_hid_device_service_clients_manager>(dispatcher);
+    return virtual_hid_device_service_clients_manager::make({.dispatcher = dispatcher}).value();
   });
 
   // Construct and destroy entries within one dispatcher task. Their queued
@@ -104,19 +109,29 @@ int main(int argc, char* argv[]) {
     auto future = result.get_future();
     test_dispatcher_client task(dispatcher);
     task.enqueue_to_dispatcher([&] {
-      result.set_value(check_constructor("client_entry", [&] {
-        auto manager = std::make_unique<virtual_hid_device_service_clients_manager>(dispatcher);
-        manager->create_client(pqrs::unix_domain_stream::peer_id{1});
+      bool ok = check_constructor("IOKit monitor setup", [&] {
+        return io_service_client::make({.dispatcher = dispatcher, .log_label = log_label, .service_name = "org.pqrs.test.driverkit.missing"}).value();
+      });
+      service_factory_test::temporary_directory directory;
+      ok &= check_constructor("service server setup", [&] {
+        return virtual_hid_device_service_server::make({.dispatcher = dispatcher, .socket_file_path = directory.path / "service.sock"}).value();
+      });
+      ok &= check_constructor("client_entry", [&] {
+        auto manager = virtual_hid_device_service_clients_manager::make({.dispatcher = dispatcher}).value();
+        manager->create_client(pqrs::unix_domain_stream::peer_id{1}).value();
         return manager;
-      }));
+      });
+      result.set_value(ok);
     });
     passed &= future.get();
   }
 
+  passed &= service_factory_test::check_reconnection(dispatcher);
   passed &= client_lifecycle_test::check(dispatcher);
   passed &= client_lifecycle_test::rejects_self_destruction(argv[0]);
 
   pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
+  passed &= service_factory_test::check_missing_run_loop(dispatcher);
   pqrs::dispatcher::extra::terminate_shared_dispatcher();
   return passed ? 0 : 1;
 }
