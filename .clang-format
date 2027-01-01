@@ -1,9 +1,13 @@
 BasedOnStyle: LLVM
 ColumnLimit: 0
 DerivePointerAlignment: false
-AllowShortIfStatementsOnASingleLine: true
-AllowShortBlocksOnASingleLine: true
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortBlocksOnASingleLine: Never
 AllowShortLambdasOnASingleLine: Empty
 PointerAlignment: Left
 IndentCaseLabels: true
 InsertBraces: true
+PackConstructorInitializers: Never
+PackArguments:
+  BinPack: UseBreakAfter
+  BreakAfter: 1
