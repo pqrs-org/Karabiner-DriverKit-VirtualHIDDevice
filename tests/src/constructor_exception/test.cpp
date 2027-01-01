@@ -62,7 +62,9 @@ bool check_constructor(const char* name, Factory factory) {
       if (failures == 0) {
         return false;
       }
-      std::printf("%s: recovered from %d allocation failures\n", name, failures);
+      std::printf("%s: recovered from %d allocation failures\n",
+                  name,
+                  failures);
       return true;
     } catch (const std::bad_alloc&) {
       allocations_before_failure = -1;
@@ -70,13 +72,16 @@ bool check_constructor(const char* name, Factory factory) {
     }
   }
   allocations_before_failure = -1;
-  std::fprintf(stderr, "%s: never completed construction\n", name);
+  std::fprintf(stderr,
+               "%s: never completed construction\n",
+               name);
   return false;
 }
 } // namespace
 
 int main(int argc, char* argv[]) {
-  if (argc == 2 && std::strcmp(argv[1], "--client-self-destruction") == 0) {
+  if (argc == 2 && std::strcmp(argv[1],
+                               "--client-self-destruction") == 0) {
     return client_lifecycle_test::self_destruction_probe();
   }
   pqrs::dispatcher::extra::initialize_shared_dispatcher(
@@ -84,7 +89,8 @@ int main(int argc, char* argv[]) {
   auto dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher();
   pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
       pqrs::cf::run_loop_thread::failure_policy::abort);
-  const std::string log_label(128, 'x');
+  const std::string log_label(128,
+                              'x');
   // Initialize the logger before injecting allocation failures.
   static_cast<void>(logger::get_logger());
 
@@ -96,7 +102,10 @@ int main(int argc, char* argv[]) {
     return pqrs::karabiner::driverkit::virtual_hid_device_service::client::make({.dispatcher = dispatcher}).value();
   });
   passed &= check_constructor("io_service_client", [&] {
-    return io_service_client::make({.dispatcher = dispatcher, .log_label = log_label, .service_name = "org.pqrs.test.driverkit.missing"}).value();
+    return io_service_client::make({.dispatcher = dispatcher,
+                                    .log_label = log_label,
+                                    .service_name = "org.pqrs.test.driverkit.missing"})
+        .value();
   });
   passed &= check_constructor("clients_manager", [&] {
     return virtual_hid_device_service_clients_manager::make({.dispatcher = dispatcher}).value();
@@ -110,11 +119,16 @@ int main(int argc, char* argv[]) {
     test_dispatcher_client task(dispatcher);
     task.enqueue_to_dispatcher([&] {
       bool ok = check_constructor("IOKit monitor setup", [&] {
-        return io_service_client::make({.dispatcher = dispatcher, .log_label = log_label, .service_name = "org.pqrs.test.driverkit.missing"}).value();
+        return io_service_client::make({.dispatcher = dispatcher,
+                                        .log_label = log_label,
+                                        .service_name = "org.pqrs.test.driverkit.missing"})
+            .value();
       });
       service_factory_test::temporary_directory directory;
       ok &= check_constructor("service server setup", [&] {
-        return virtual_hid_device_service_server::make({.dispatcher = dispatcher, .socket_file_path = directory.path / "service.sock"}).value();
+        return virtual_hid_device_service_server::make({.dispatcher = dispatcher,
+                                                        .socket_file_path = directory.path / "service.sock"})
+            .value();
       });
       ok &= check_constructor("client_entry", [&] {
         auto manager = virtual_hid_device_service_clients_manager::make({.dispatcher = dispatcher}).value();

@@ -14,7 +14,9 @@ namespace pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report {
 class __attribute__((packed)) keyboard_input final {
 public:
   keyboard_input() = default;
-  bool operator==(const keyboard_input& other) const { return (memcmp(this, &other, sizeof(*this)) == 0); }
+  bool operator==(const keyboard_input& other) const { return (memcmp(this,
+                                                                      &other,
+                                                                      sizeof(*this)) == 0); }
   bool operator!=(const keyboard_input& other) const { return !(*this == other); }
 
 private:

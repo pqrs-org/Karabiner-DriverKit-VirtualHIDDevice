@@ -84,7 +84,8 @@ public:
     if (!dispatcher) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
-    auto result = std::unique_ptr<client>(new client(dispatcher, std::move(parameters.handlers)));
+    auto result = std::unique_ptr<client>(new client(dispatcher,
+                                                     std::move(parameters.handlers)));
     if (!result->attached()) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
@@ -211,13 +212,15 @@ public:
 
 private:
   client(std::weak_ptr<dispatcher::dispatcher> dispatcher, handlers callbacks)
-      : dispatcher_client(std::move(dispatcher)), callbacks_(std::move(callbacks)) {
+      : dispatcher_client(std::move(dispatcher)),
+        callbacks_(std::move(callbacks)) {
     dispatcher_client_constructor_exception_guard_.initialize();
   }
 
   struct notification_scope final {
     explicit notification_scope(client& owner) noexcept
-        : owner_(&owner), previous_(current_) {
+        : owner_(&owner),
+          previous_(current_) {
       current_ = this;
     }
     ~notification_scope() { current_ = previous_; }
@@ -234,9 +237,12 @@ private:
       try {
         callback(args...);
       } catch (const std::exception& error) {
-        std::fprintf(stderr, "DriverKit client: notification handler threw: %s\n", error.what());
+        std::fprintf(stderr,
+                     "DriverKit client: notification handler threw: %s\n",
+                     error.what());
       } catch (...) {
-        std::fputs("DriverKit client: notification handler threw an unknown exception\n", stderr);
+        std::fputs("DriverKit client: notification handler threw an unknown exception\n",
+                   stderr);
       }
     }
   }
@@ -274,7 +280,8 @@ private:
         .socket_file_path = constants::get_server_socket_file_path(),
         .options = options,
         .handlers = {
-            .session_started = [this](const auto& context, const auto&) {
+            .session_started = [this](const auto& context,
+                                      const auto&) {
               session_ = context.session;
               connected_ = true;
               enqueue_to_dispatcher([this, session = context.session] {
@@ -293,7 +300,8 @@ private:
                 notify<&handlers::connect_failed>(error_code);
               });
             },
-            .session_ended = [this](const auto& context, const auto& error) {
+            .session_ended = [this](const auto& context,
+                                    const auto& error) {
               if (session_ != context.session) {
                 return;
               }
@@ -319,7 +327,8 @@ private:
                 }
               });
             },
-            .request_received = [this](auto request, const auto& buffer) {
+            .request_received = [this](auto request,
+                                       const auto& buffer) {
               enqueue_to_dispatcher([this, session = session_, request, buffer] {
                 if (session && session_ == session && client_ &&
                     client_->async_respond(request, {}) == unix_domain_stream::submission_result::accepted) {
@@ -349,7 +358,8 @@ private:
       return;
     }
 
-    for (auto index : std::views::iota(size_t{0}, response_buffer.size() / 2)) {
+    for (auto index : std::views::iota(size_t{0},
+                                       response_buffer.size() / 2)) {
       auto response_type = response(response_buffer[index * 2]);
       auto value = response_buffer[index * 2 + 1];
 
@@ -400,7 +410,8 @@ private:
       if (client_) {
         const auto result = client_->async_request_with_context(
             *request_buffer,
-            [this, session = session_, error_handling](auto result, auto context) {
+            [this, session = session_, error_handling](auto result,
+                                                       auto context) {
               // session_ended reports this connection failure once.
               if (context.ended_session) {
                 return;
@@ -440,8 +451,10 @@ private:
   pqrs::not_null_shared_ptr_t<std::vector<uint8_t>> make_request_buffer(request request_type) const {
     pqrs::not_null_shared_ptr_t<std::vector<uint8_t>> buffer(std::make_shared<std::vector<uint8_t>>());
 
-    append_data(*buffer, client_protocol_version::embedded_client_protocol_version);
-    append_data(*buffer, request_type);
+    append_data(*buffer,
+                client_protocol_version::embedded_client_protocol_version);
+    append_data(*buffer,
+                request_type);
 
     return buffer;
   }
@@ -450,7 +463,8 @@ private:
   pqrs::not_null_shared_ptr_t<std::vector<uint8_t>> make_request_buffer(request request_type, const T& data) const {
     auto buffer = make_request_buffer(request_type);
 
-    append_data(*buffer, data);
+    append_data(*buffer,
+                data);
 
     return buffer;
   }

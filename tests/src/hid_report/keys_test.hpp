@@ -14,8 +14,12 @@ void run_keys_test() {
 
       expect(keys.count() == 0);
       expect(keys.empty());
-      memset(expected, 0, sizeof(expected));
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      memset(expected,
+             0,
+             sizeof(expected));
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.insert(10);
       expect(keys.count() == 1);
@@ -23,47 +27,63 @@ void run_keys_test() {
       expect(keys.exists(10));
       expect(!keys.exists(20));
       expected[0] = 10;
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.insert(10);
       expect(keys.count() == 1);
       expect(!keys.empty());
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.erase(20);
       expect(keys.count() == 1);
       expect(!keys.empty());
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.erase(10);
       expect(keys.count() == 0);
       expect(keys.empty());
       expected[0] = 0;
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.erase(10);
       expect(keys.count() == 0);
       expect(keys.empty());
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.insert(10);
       expect(keys.count() == 1);
       expect(!keys.empty());
       expected[0] = 10;
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.insert(20);
       expect(keys.count() == 2);
       expect(!keys.empty());
       expected[1] = 20;
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
 
       keys.clear();
       expect(keys.count() == 0);
       expect(keys.empty());
       expected[0] = 0;
       expected[1] = 0;
-      expect(memcmp(keys.get_raw_value(), expected, sizeof(expected)) == 0);
+      expect(memcmp(keys.get_raw_value(),
+                    expected,
+                    sizeof(expected)) == 0);
     }
 
     {

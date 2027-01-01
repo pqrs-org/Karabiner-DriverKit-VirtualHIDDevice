@@ -142,13 +142,15 @@ struct org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard_IVars {
 };
 
 bool org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::init() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " init");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " init");
 
   if (!super::init()) {
     return false;
   }
 
-  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard_IVars, 1);
+  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard_IVars,
+                    1);
   if (ivars == nullptr) {
     return false;
   }
@@ -157,24 +159,31 @@ bool org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::init() {
 }
 
 void org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::free() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " free");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " free");
 
-  IOSafeDeleteNULL(ivars, org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard_IVars, 1);
+  IOSafeDeleteNULL(ivars,
+                   org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard_IVars,
+                   1);
 
   super::free();
 }
 
 bool org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::handleStart(IOService* provider) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " handleStart");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " handleStart");
 
-  ivars->provider = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient, provider);
+  ivars->provider = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient,
+                                  provider);
   if (!ivars->provider) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " provider is not org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient");
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " provider is not org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient");
     return false;
   }
 
   if (!super::handleStart(provider)) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " super::handleStart failed");
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " super::handleStart failed");
     return false;
   }
 
@@ -184,39 +193,55 @@ bool org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::handleStart(IOService* pro
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard, Stop) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " Stop");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " Stop");
 
   ivars->provider = nullptr;
 
-  return Stop(provider, SUPERDISPATCH);
+  return Stop(provider,
+              SUPERDISPATCH);
 }
 
 OSDictionary* org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::newDeviceDescription() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " newDeviceDescription");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " newDeviceDescription");
 
   auto dictionary = OSDictionary::withCapacity(12);
   if (!dictionary) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " OSDictionary::withCapacity failed");
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " OSDictionary::withCapacity failed");
     return nullptr;
   }
 
   // Set kIOHIDRegisterServiceKey in order to call registerService in IOHIDDevice::start.
-  OSDictionarySetValue(dictionary, "RegisterService", kOSBooleanTrue);
-  OSDictionarySetValue(dictionary, "HIDDefaultBehavior", kOSBooleanTrue);
-  OSDictionarySetValue(dictionary, "AppleVendorSupported", kOSBooleanTrue);
+  OSDictionarySetValue(dictionary,
+                       "RegisterService",
+                       kOSBooleanTrue);
+  OSDictionarySetValue(dictionary,
+                       "HIDDefaultBehavior",
+                       kOSBooleanTrue);
+  OSDictionarySetValue(dictionary,
+                       "AppleVendorSupported",
+                       kOSBooleanTrue);
 
   if (auto manufacturer = OSString::withCString("pqrs.org")) {
-    OSDictionarySetValue(dictionary, kIOHIDManufacturerKey, manufacturer);
+    OSDictionarySetValue(dictionary,
+                         kIOHIDManufacturerKey,
+                         manufacturer);
     manufacturer->release();
   }
 
   if (auto product = OSString::withCString("Karabiner DriverKit VirtualHIDKeyboard " KARABINER_DRIVERKIT_VERSION)) {
-    OSDictionarySetValue(dictionary, kIOHIDProductKey, product);
+    OSDictionarySetValue(dictionary,
+                         kIOHIDProductKey,
+                         product);
     product->release();
   }
 
   if (auto serialNumber = OSString::withCString("pqrs.org:Karabiner-DriverKit-VirtualHIDKeyboard")) {
-    OSDictionarySetValue(dictionary, kIOHIDSerialNumberKey, serialNumber);
+    OSDictionarySetValue(dictionary,
+                         kIOHIDSerialNumberKey,
+                         serialNumber);
     serialNumber->release();
   }
 
@@ -224,8 +249,11 @@ OSDictionary* org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::newDeviceDescript
   if (ivars->provider) {
     keyboardVendorId = ivars->provider->getKeyboardVendorId();
   }
-  if (auto vendorId = OSNumber::withNumber(keyboardVendorId, 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDVendorIDKey, vendorId);
+  if (auto vendorId = OSNumber::withNumber(keyboardVendorId,
+                                           32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDVendorIDKey,
+                         vendorId);
     vendorId->release();
   }
 
@@ -233,13 +261,19 @@ OSDictionary* org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::newDeviceDescript
   if (ivars->provider) {
     keyboardProductId = ivars->provider->getKeyboardProductId();
   }
-  if (auto productId = OSNumber::withNumber(keyboardProductId, 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDProductIDKey, productId);
+  if (auto productId = OSNumber::withNumber(keyboardProductId,
+                                            32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDProductIDKey,
+                         productId);
     productId->release();
   }
 
-  if (auto locationId = OSNumber::withNumber(static_cast<uint32_t>(0), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDLocationIDKey, locationId);
+  if (auto locationId = OSNumber::withNumber(static_cast<uint32_t>(0),
+                                             32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDLocationIDKey,
+                         locationId);
     locationId->release();
   }
 
@@ -247,18 +281,27 @@ OSDictionary* org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::newDeviceDescript
   if (ivars->provider) {
     keyboardCountryCode = ivars->provider->getKeyboardCountryCode();
   }
-  if (auto countryCode = OSNumber::withNumber(keyboardCountryCode, 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDCountryCodeKey, countryCode);
+  if (auto countryCode = OSNumber::withNumber(keyboardCountryCode,
+                                              32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDCountryCodeKey,
+                         countryCode);
     countryCode->release();
   }
 
-  if (auto usagePage = OSNumber::withNumber(static_cast<uint32_t>(kHIDPage_GenericDesktop), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDPrimaryUsagePageKey, usagePage);
+  if (auto usagePage = OSNumber::withNumber(static_cast<uint32_t>(kHIDPage_GenericDesktop),
+                                            32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDPrimaryUsagePageKey,
+                         usagePage);
     usagePage->release();
   }
 
-  if (auto usage = OSNumber::withNumber(static_cast<uint32_t>(kHIDUsage_GD_Keyboard), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDPrimaryUsageKey, usage);
+  if (auto usage = OSNumber::withNumber(static_cast<uint32_t>(kHIDUsage_GD_Keyboard),
+                                        32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDPrimaryUsageKey,
+                         usage);
     usage->release();
   }
 
@@ -266,9 +309,11 @@ OSDictionary* org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::newDeviceDescript
 }
 
 OSData* org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::newReportDescriptor() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " newReportDescriptor");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " newReportDescriptor");
 
-  return OSData::withBytes(reportDescriptor, sizeof(reportDescriptor));
+  return OSData::withBytes(reportDescriptor,
+                           sizeof(reportDescriptor));
 }
 
 kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::setReport(IOMemoryDescriptor* report,
@@ -282,9 +327,16 @@ kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::setReport(IOMemor
 
   uint64_t address = 0;
   uint64_t len = 0;
-  auto kr = report->Map(0, 0, 0, 0, &address, &len);
+  auto kr = report->Map(0,
+                        0,
+                        0,
+                        0,
+                        &address,
+                        &len);
   if (kr != kIOReturnSuccess) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " setReport Map error: 0x%x", kr);
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " setReport Map error: 0x%x",
+           kr);
     return kr;
   }
 
@@ -324,7 +376,9 @@ kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard::setReport(IOMemor
                                                         sizeof(ledReport),
                                                         &memory);
   if (kr != kIOReturnSuccess) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " setReport createWithBytes error: 0x%x", kr);
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " setReport createWithBytes error: 0x%x",
+           kr);
     return kr;
   }
 
@@ -354,7 +408,8 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard, postReport) 
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard, reset) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " reset");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " reset");
 
   // Post empty reports
 
@@ -368,11 +423,16 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard, reset) {
     const void* address;
     size_t length;
   } inputs[] = {
-      {&keyboard_input, sizeof(keyboard_input)},
-      {&consumer_input, sizeof(consumer_input)},
-      {&apple_vendor_keyboard_input, sizeof(apple_vendor_keyboard_input)},
-      {&apple_vendor_top_case_input, sizeof(apple_vendor_top_case_input)},
-      {&generic_desktop_input, sizeof(generic_desktop_input)},
+      {&keyboard_input,
+       sizeof(keyboard_input)},
+      {&consumer_input,
+       sizeof(consumer_input)},
+      {&apple_vendor_keyboard_input,
+       sizeof(apple_vendor_keyboard_input)},
+      {&apple_vendor_top_case_input,
+       sizeof(apple_vendor_top_case_input)},
+      {&generic_desktop_input,
+       sizeof(generic_desktop_input)},
   };
 
   for (const auto& input : inputs) {
@@ -381,7 +441,9 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard, reset) {
                                                                input.length,
                                                                &memory);
     if (kr != kIOReturnSuccess) {
-      os_log(OS_LOG_DEFAULT, LOG_PREFIX " reset createWithBytes error: 0x%x", kr);
+      os_log(OS_LOG_DEFAULT,
+             LOG_PREFIX " reset createWithBytes error: 0x%x",
+             kr);
       return kr;
     }
 

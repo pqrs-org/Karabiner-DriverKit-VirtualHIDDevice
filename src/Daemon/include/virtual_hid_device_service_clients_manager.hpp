@@ -23,7 +23,9 @@ private:
 
 public:
   struct handlers final {
-    std::function<void(pqrs::unix_domain_stream::peer_id, const std::vector<uint8_t>&)> status_changed;
+    std::function<void(pqrs::unix_domain_stream::peer_id,
+                       const std::vector<uint8_t>&)>
+        status_changed;
   };
 
   using make_error = io_service_client::make_error;
@@ -46,7 +48,8 @@ public:
       return std::unexpected(make_error::dispatcher_unavailable);
     }
     auto result = std::unique_ptr<virtual_hid_device_service_clients_manager>(
-        new virtual_hid_device_service_clients_manager(dispatcher, std::move(parameters.handlers)));
+        new virtual_hid_device_service_clients_manager(dispatcher,
+                                                       std::move(parameters.handlers)));
     if (!result->attached()) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
@@ -63,7 +66,8 @@ public:
   [[nodiscard]] std::expected<void, make_error> create_client(pqrs::unix_domain_stream::peer_id peer_id) {
     require_dispatcher_thread(__func__);
 
-    auto log_label = fmt::format("peer_id:{0}", peer_id);
+    auto log_label = fmt::format("peer_id:{0}",
+                                 peer_id);
 
     if (client_entries_.contains(peer_id)) {
       logger::get_logger()->debug(
@@ -77,7 +81,10 @@ public:
         .log_label = log_label,
         .status_handler = [this, peer_id](const auto& response) {
           auto callbacks = callbacks_;
-          if (callbacks->status_changed) { callbacks->status_changed(peer_id, response); }
+          if (callbacks->status_changed) {
+            callbacks->status_changed(peer_id,
+                                      response);
+          }
         },
     });
 
@@ -106,7 +113,8 @@ public:
   void erase_client(pqrs::unix_domain_stream::peer_id peer_id) {
     require_dispatcher_thread(__func__);
 
-    auto log_label = fmt::format("peer_id:{0}", peer_id);
+    auto log_label = fmt::format("peer_id:{0}",
+                                 peer_id);
 
     client_entries_.erase(peer_id);
 
@@ -233,7 +241,8 @@ private:
 
   void require_dispatcher_thread(const char* function) const {
     if (!dispatcher_thread()) {
-      throw std::logic_error(fmt::format("{0} is called in wrong thread", function));
+      throw std::logic_error(fmt::format("{0} is called in wrong thread",
+                                         function));
     }
   }
 
@@ -253,7 +262,9 @@ private:
 
     [[nodiscard]] static std::expected<std::unique_ptr<client_entry>, make_error> make(make_parameters parameters) {
       auto entry = std::unique_ptr<client_entry>(new client_entry(
-          std::move(parameters.dispatcher), std::move(parameters.log_label), std::move(parameters.status_handler)));
+          std::move(parameters.dispatcher),
+          std::move(parameters.log_label),
+          std::move(parameters.status_handler)));
       if (!entry->attached()) {
         return std::unexpected(make_error::dispatcher_unavailable);
       }
@@ -347,11 +358,16 @@ private:
 
       std::ranges::for_each(
           std::array{
-              std::pair{response::driver_activated, no_virtual_devices_io_service_client_->driver_activated()},
-              std::pair{response::driver_connected, no_virtual_devices_io_service_client_->driver_connected()},
-              std::pair{response::driver_version_mismatched, no_virtual_devices_io_service_client_->driver_version_mismatched()},
-              std::pair{response::virtual_hid_keyboard_ready, virtual_hid_keyboard_ready()},
-              std::pair{response::virtual_hid_pointing_ready, virtual_hid_pointing_ready()},
+              std::pair{response::driver_activated,
+                        no_virtual_devices_io_service_client_->driver_activated()},
+              std::pair{response::driver_connected,
+                        no_virtual_devices_io_service_client_->driver_connected()},
+              std::pair{response::driver_version_mismatched,
+                        no_virtual_devices_io_service_client_->driver_version_mismatched()},
+              std::pair{response::virtual_hid_keyboard_ready,
+                        virtual_hid_keyboard_ready()},
+              std::pair{response::virtual_hid_pointing_ready,
+                        virtual_hid_pointing_ready()},
           },
           [this, &buffer](const auto& pair) {
             append_response(buffer,
@@ -367,7 +383,8 @@ private:
                  std::string log_label,
                  std::function<void(const std::vector<uint8_t>&)> status_handler)
         : dispatcher_client(std::move(dispatcher)),
-          log_label_(std::move(log_label)), status_handler_(std::move(status_handler)) {
+          log_label_(std::move(log_label)),
+          status_handler_(std::move(status_handler)) {
       dispatcher_client_constructor_exception_guard_.initialize();
     }
 
@@ -497,7 +514,8 @@ private:
         target = std::move(*client);
       } else {
         logger::get_logger()->error("{0} could not create io_service_client: {1}",
-                                    log_label_, io_service_client::make_error_message(client.error()));
+                                    log_label_,
+                                    io_service_client::make_error_message(client.error()));
       }
 
       retry_task.debounce_after(
@@ -554,7 +572,9 @@ private:
 
       if (last_response_ != response) {
         last_response_ = response;
-        if (status_handler_) { status_handler_(response); }
+        if (status_handler_) {
+          status_handler_(response);
+        }
       }
     }
 
@@ -592,13 +612,15 @@ private:
 
     if (!buffer ||
         report_offset > buffer->size()) {
-      logger::get_logger()->warn(fmt::format("{0}: buffer range error", __func__));
+      logger::get_logger()->warn(fmt::format("{0}: buffer range error",
+                                             __func__));
       return;
     }
 
     auto report_size = buffer->size() - report_offset;
     if (expected_size != report_size) {
-      logger::get_logger()->warn(fmt::format("{0}: buffer size error", __func__));
+      logger::get_logger()->warn(fmt::format("{0}: buffer size error",
+                                             __func__));
       return;
     }
 

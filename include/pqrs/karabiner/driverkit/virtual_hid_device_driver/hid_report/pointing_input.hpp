@@ -13,7 +13,9 @@ namespace pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report {
 class __attribute__((packed)) pointing_input final {
 public:
   pointing_input() = default;
-  bool operator==(const pointing_input& other) const { return (memcmp(this, &other, sizeof(*this)) == 0); }
+  bool operator==(const pointing_input& other) const { return (memcmp(this,
+                                                                      &other,
+                                                                      sizeof(*this)) == 0); }
   bool operator!=(const pointing_input& other) const { return !(*this == other); }
 
   buttons buttons{};

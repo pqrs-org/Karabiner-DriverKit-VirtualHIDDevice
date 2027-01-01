@@ -38,7 +38,9 @@ public:
     return modifiers_ & static_cast<uint8_t>(value);
   }
 
-  bool operator==(const modifiers& other) const { return (memcmp(this, &other, sizeof(*this)) == 0); }
+  bool operator==(const modifiers& other) const { return (memcmp(this,
+                                                                 &other,
+                                                                 sizeof(*this)) == 0); }
   bool operator!=(const modifiers& other) const { return !(*this == other); }
 
 private:

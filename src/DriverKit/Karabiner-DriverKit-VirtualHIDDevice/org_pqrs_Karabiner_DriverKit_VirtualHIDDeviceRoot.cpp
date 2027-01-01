@@ -12,13 +12,15 @@ struct org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot_IVars {
 };
 
 bool org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot::init() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " init");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " init");
 
   if (!super::init()) {
     return false;
   }
 
-  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot_IVars, 1);
+  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot_IVars,
+                    1);
   if (ivars == nullptr) {
     return false;
   }
@@ -27,20 +29,28 @@ bool org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot::init() {
 }
 
 void org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot::free() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " free");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " free");
 
-  IOSafeDeleteNULL(ivars, org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot_IVars, 1);
+  IOSafeDeleteNULL(ivars,
+                   org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot_IVars,
+                   1);
 
   super::free();
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot, Start) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " Start");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " Start");
 
-  auto kr = Start(provider, SUPERDISPATCH);
+  auto kr = Start(provider,
+                  SUPERDISPATCH);
   if (kr != kIOReturnSuccess) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " super::Start failed: 0x%x", kr);
-    Stop(provider, SUPERDISPATCH);
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " super::Start failed: 0x%x",
+           kr);
+    Stop(provider,
+         SUPERDISPATCH);
     return kr;
   }
 
@@ -50,27 +60,38 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot, Start) {
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot, Stop) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " Stop");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " Stop");
 
-  return Stop(provider, SUPERDISPATCH);
+  return Stop(provider,
+              SUPERDISPATCH);
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceRoot, NewUserClient) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " NewUserClient type:%d", type);
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " NewUserClient type:%d",
+         type);
 
   IOService* client;
 
-  auto kr = Create(this, "UserClientProperties", &client);
+  auto kr = Create(this,
+                   "UserClientProperties",
+                   &client);
   if (kr != kIOReturnSuccess) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " IOService::Create failed: 0x%x", kr);
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " IOService::Create failed: 0x%x",
+           kr);
     return kr;
   }
 
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " UserClient is created");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " UserClient is created");
 
-  *userClient = OSDynamicCast(IOUserClient, client);
+  *userClient = OSDynamicCast(IOUserClient,
+                              client);
   if (!*userClient) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " OSDynamicCast failed");
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " OSDynamicCast failed");
     client->release();
     return kIOReturnError;
   }

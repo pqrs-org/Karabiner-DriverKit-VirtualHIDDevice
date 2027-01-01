@@ -79,13 +79,24 @@ inline int self_destruction_probe() {
 
 inline bool rejects_self_destruction(const char* executable) {
   pid_t child;
-  char* arguments[] = {const_cast<char*>(executable), const_cast<char*>("--client-self-destruction"), nullptr};
-  if (posix_spawn(&child, executable, nullptr, nullptr, arguments, *_NSGetEnviron()) != 0) {
+  char* arguments[] = {const_cast<char*>(executable),
+                       const_cast<char*>("--client-self-destruction"),
+                       nullptr};
+  if (posix_spawn(&child,
+                  executable,
+                  nullptr,
+                  nullptr,
+                  arguments,
+                  *_NSGetEnviron()) != 0) {
     return false;
   }
   int status;
-  while (waitpid(child, &status, 0) < 0) {
-    if (errno != EINTR) { return false; }
+  while (waitpid(child,
+                 &status,
+                 0) < 0) {
+    if (errno != EINTR) {
+      return false;
+    }
   }
   return WIFEXITED(status) && WEXITSTATUS(status) == 86;
 }
@@ -131,12 +142,15 @@ inline bool check(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatche
           throw std::runtime_error("test initial handler error");
         }},
     });
-    if (!result) { return false; }
+    if (!result) {
+      return false;
+    }
     {
       std::unique_lock lock(mutex);
-      ok &= changed.wait_for(lock, 8s, [&] {
-        return failures >= 2;
-      });
+      ok &= changed.wait_for(lock,
+                             8s, [&] {
+                               return failures >= 2;
+                             });
       ok &= dispatcher_callbacks;
     }
     result->reset();
@@ -147,9 +161,10 @@ inline bool check(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatche
     }
     // Let a pending recovery/reconnect deadline pass after destruction.
     std::unique_lock lock(mutex);
-    ok &= !changed.wait_for(lock, 1200ms, [&] {
-      return failures != finished_count;
-    });
+    ok &= !changed.wait_for(lock,
+                            1200ms, [&] {
+                              return failures != finished_count;
+                            });
   }
 
   // Destruction must wait for an executing initial handler and release its
@@ -174,7 +189,9 @@ inline bool check(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatche
         }},
     });
     capture.reset();
-    if (!result) { return false; }
+    if (!result) {
+      return false;
+    }
     if (entered_result.wait_for(8s) != std::future_status::ready) {
       release.set_value();
       return false;
@@ -204,7 +221,8 @@ inline bool check(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatche
       owner = client::make({
                                .dispatcher = dispatcher,
                                .handlers = {.connect_failed = [&](const auto&) {
-                                 if (std::exchange(first, false)) {
+                                 if (std::exchange(first,
+                                                   false)) {
                                    other.reset();
                                    completed.set_value();
                                  }
@@ -216,7 +234,10 @@ inline bool check(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatche
     owner.reset();
     ok &= !other;
   }
-  if (!ok) { std::fputs("Client factory/recovery/destruction checks failed\n", stderr); }
+  if (!ok) {
+    std::fputs("Client factory/recovery/destruction checks failed\n",
+               stderr);
+  }
   return ok;
 }
 } // namespace client_lifecycle_test

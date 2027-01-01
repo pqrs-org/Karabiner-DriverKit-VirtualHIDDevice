@@ -22,8 +22,12 @@ int main() {
   // shutdown can safely disconnect callbacks and join the worker threads.
   sigset_t signals;
   sigemptyset(&signals);
-  sigaddset(&signals, SIGINT);
-  if (const auto error = pthread_sigmask(SIG_BLOCK, &signals, nullptr); error != 0) {
+  sigaddset(&signals,
+            SIGINT);
+  if (const auto error = pthread_sigmask(SIG_BLOCK,
+                                         &signals,
+                                         nullptr);
+      error != 0) {
     std::cerr << "pthread_sigmask failed: " << std::strerror(error) << std::endl;
     return EXIT_FAILURE;
   }
@@ -54,7 +58,9 @@ int main() {
       },
       .connected = [&client1, &client_mutex] {
         std::lock_guard lock(client_mutex);
-        if (!client1 || exit_flag) { return; }
+        if (!client1 || exit_flag) {
+          return;
+        }
         std::cout << "connected" << std::endl;
 
         pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
@@ -188,7 +194,9 @@ int main() {
       },
       .connected = [&client2, &client_mutex] {
         std::lock_guard lock(client_mutex);
-        if (!client2 || exit_flag) { return; }
+        if (!client2 || exit_flag) {
+          return;
+        }
         pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
         parameters.set_country_code(pqrs::hid::country_code::us);
 
@@ -242,7 +250,8 @@ int main() {
 
   {
     struct startup_task final : pqrs::dispatcher::dispatcher_client {
-      startup_task() : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {}
+      startup_task()
+          : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {}
       ~startup_task() override { detach_from_dispatcher(); }
     } startup;
     auto task = std::make_shared<std::packaged_task<void()>>([&] {
@@ -250,13 +259,17 @@ int main() {
           .dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher(),
           .handlers = std::move(handlers1),
       });
-      if (!first) { throw std::runtime_error(std::string(client::make_error_message(first.error()))); }
+      if (!first) {
+        throw std::runtime_error(std::string(client::make_error_message(first.error())));
+      }
       client1 = std::move(*first);
       auto second = client::make({
           .dispatcher = pqrs::dispatcher::extra::get_shared_dispatcher(),
           .handlers = std::move(handlers2),
       });
-      if (!second) { throw std::runtime_error(std::string(client::make_error_message(second.error()))); }
+      if (!second) {
+        throw std::runtime_error(std::string(client::make_error_message(second.error())));
+      }
       client2 = std::move(*second);
     });
     auto ready = task->get_future();
@@ -281,7 +294,8 @@ int main() {
   std::cout << "pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version: " << pqrs::karabiner::driverkit::client_protocol_version::embedded_client_protocol_version << std::endl;
 
   int received_signal = 0;
-  const auto wait_error = sigwait(&signals, &received_signal);
+  const auto wait_error = sigwait(&signals,
+                                  &received_signal);
   if (wait_error != 0) {
     std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
   }

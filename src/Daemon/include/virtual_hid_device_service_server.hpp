@@ -68,7 +68,8 @@ public:
       return std::unexpected(make_error::dispatcher_unavailable);
     }
     auto result = std::unique_ptr<virtual_hid_device_service_server>(
-        new virtual_hid_device_service_server(dispatcher, std::move(parameters)));
+        new virtual_hid_device_service_server(dispatcher,
+                                              std::move(parameters)));
     if (!result->attached()) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
@@ -115,8 +116,10 @@ private:
   [[nodiscard]] std::expected<void, make_error> start() {
     auto manager = virtual_hid_device_service_clients_manager::make({
         .dispatcher = weak_dispatcher_,
-        .handlers = {.status_changed = [this](auto peer_id, const auto& response) {
-          async_deliver_status(peer_id, response);
+        .handlers = {.status_changed = [this](auto peer_id,
+                                              const auto& response) {
+          async_deliver_status(peer_id,
+                               response);
         }},
     });
     if (!manager) {
@@ -217,19 +220,25 @@ private:
                 });
               }
             },
-            .session_started = [this](const auto& context, const auto&) {
+            .session_started = [this](const auto& context,
+                                      const auto&) {
               const auto peer_id = *context.peer;
-              sessions_.insert_or_assign(peer_id, context.session);
-              logger::get_logger()->debug("virtual_hid_device_service_server: peer_connected ({0})", peer_id);
+              sessions_.insert_or_assign(peer_id,
+                                         context.session);
+              logger::get_logger()->debug("virtual_hid_device_service_server: peer_connected ({0})",
+                                          peer_id);
               if (auto created = virtual_hid_device_service_clients_manager_->create_client(peer_id); !created) {
                 logger::get_logger()->error("peer_id:{0} could not create client entry: {1}",
-                                            peer_id, virtual_hid_device_service_clients_manager::make_error_message(created.error()));
-                server_->async_close_peer(peer_id, context.session);
+                                            peer_id,
+                                            virtual_hid_device_service_clients_manager::make_error_message(created.error()));
+                server_->async_close_peer(peer_id,
+                                          context.session);
                 return;
               }
               virtual_hid_device_service_clients_manager_->async_check_status_changed(peer_id);
             },
-            .session_ended = [this](const auto& context, const auto& error) {
+            .session_ended = [this](const auto& context,
+                                    const auto& error) {
               const auto peer_id = *context.peer;
               const auto session = sessions_.find(peer_id);
               if (session == sessions_.end() || session->second != context.session) {
@@ -238,16 +247,20 @@ private:
 
               sessions_.erase(session);
               logger::get_logger()->debug("virtual_hid_device_service_server: peer_closed ({0}): {1}",
-                                          peer_id, error.message());
+                                          peer_id,
+                                          error.message());
               virtual_hid_device_service_clients_manager_->erase_client(peer_id);
             },
             // .peer_error_occurred is omitted because .session_ended already logs
             // the I/O error that closed the peer.
-            .received = [](auto peer_id, const auto&) {
+            .received = [](auto peer_id,
+                           const auto&) {
               // The service accepts client commands through request_received so it can reply.
-              logger::get_logger()->debug("virtual_hid_device_service_server: ignored unsolicited message ({0})", peer_id);
+              logger::get_logger()->debug("virtual_hid_device_service_server: ignored unsolicited message ({0})",
+                                          peer_id);
             },
-            .request_received = [this](auto target, auto&& buffer) {
+            .request_received = [this](auto target,
+                                       auto&& buffer) {
               const auto peer_id = target.peer();
               if (!sessions_.contains(peer_id)) {
                 return;
@@ -274,14 +287,18 @@ private:
               // buffer[2]: pqrs::karabiner::driverkit::virtual_hid_device_service::request
 
               pqrs::karabiner::driverkit::client_protocol_version::value_t received_client_protocol_version(0);
-              if (!read_data(*buffer, offset, received_client_protocol_version)) {
+              if (!read_data(*buffer,
+                             offset,
+                             received_client_protocol_version)) {
                 logger::get_logger()->error("virtual_hid_device_service_server: payload is not enough");
                 respond_empty();
                 return;
               }
 
               pqrs::karabiner::driverkit::virtual_hid_device_service::request request{};
-              if (!read_data(*buffer, offset, request)) {
+              if (!read_data(*buffer,
+                             offset,
+                             request)) {
                 logger::get_logger()->error("virtual_hid_device_service_server: payload is not enough");
                 respond_empty();
                 return;
@@ -428,7 +445,8 @@ private:
               }
 
               if (server_) {
-                respond(target, virtual_hid_device_service_clients_manager_->make_response(peer_id));
+                respond(target,
+                        virtual_hid_device_service_clients_manager_->make_response(peer_id));
               }
             },
         },
@@ -458,7 +476,8 @@ private:
                const std::vector<uint8_t>& response) {
     if (server_) {
       // A rejected protocol reply can only be discarded. The session end is reported once.
-      static_cast<void>(server_->async_respond(target, response));
+      static_cast<void>(server_->async_respond(target,
+                                               response));
     }
   }
 
@@ -473,7 +492,8 @@ private:
     static_cast<void>(server_->async_request_with_context(
         peer_id,
         response,
-        [peer_id](auto result, auto context) {
+        [peer_id](auto result,
+                  auto context) {
           if (!result && !context.ended_session) {
             logger::get_logger()->debug("virtual_hid_device_service_server: status delivery failed ({0}): {1}",
                                         peer_id,

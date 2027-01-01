@@ -88,13 +88,15 @@ struct org_pqrs_Karabiner_DriverKit_VirtualHIDPointing_IVars {
 };
 
 bool org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::init() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " init");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " init");
 
   if (!super::init()) {
     return false;
   }
 
-  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing_IVars, 1);
+  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing_IVars,
+                    1);
   if (ivars == nullptr) {
     return false;
   }
@@ -103,24 +105,31 @@ bool org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::init() {
 }
 
 void org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::free() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " free");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " free");
 
-  IOSafeDeleteNULL(ivars, org_pqrs_Karabiner_DriverKit_VirtualHIDPointing_IVars, 1);
+  IOSafeDeleteNULL(ivars,
+                   org_pqrs_Karabiner_DriverKit_VirtualHIDPointing_IVars,
+                   1);
 
   super::free();
 }
 
 bool org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::handleStart(IOService* provider) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " handleStart");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " handleStart");
 
-  ivars->provider = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient, provider);
+  ivars->provider = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient,
+                                  provider);
   if (!ivars->provider) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " provider is not org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient");
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " provider is not org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient");
     return false;
   }
 
   if (!super::handleStart(provider)) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " super::handleStart failed");
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " super::handleStart failed");
     return false;
   }
 
@@ -130,63 +139,92 @@ bool org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::handleStart(IOService* pro
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing, Stop) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " Stop");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " Stop");
 
   ivars->provider = nullptr;
 
-  return Stop(provider, SUPERDISPATCH);
+  return Stop(provider,
+              SUPERDISPATCH);
 }
 
 OSDictionary* org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::newDeviceDescription() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " newDeviceDescription");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " newDeviceDescription");
 
   auto dictionary = OSDictionary::withCapacity(10);
   if (!dictionary) {
-    os_log(OS_LOG_DEFAULT, LOG_PREFIX " OSDictionary::withCapacity failed");
+    os_log(OS_LOG_DEFAULT,
+           LOG_PREFIX " OSDictionary::withCapacity failed");
     return nullptr;
   }
 
   // Set kIOHIDRegisterServiceKey in order to call registerService in IOHIDDevice::start.
-  OSDictionarySetValue(dictionary, "RegisterService", kOSBooleanTrue);
-  OSDictionarySetValue(dictionary, "HIDDefaultBehavior", kOSBooleanTrue);
+  OSDictionarySetValue(dictionary,
+                       "RegisterService",
+                       kOSBooleanTrue);
+  OSDictionarySetValue(dictionary,
+                       "HIDDefaultBehavior",
+                       kOSBooleanTrue);
 
   if (auto manufacturer = OSString::withCString("pqrs.org")) {
-    OSDictionarySetValue(dictionary, kIOHIDManufacturerKey, manufacturer);
+    OSDictionarySetValue(dictionary,
+                         kIOHIDManufacturerKey,
+                         manufacturer);
     manufacturer->release();
   }
 
   if (auto product = OSString::withCString("Karabiner DriverKit VirtualHIDPointing " KARABINER_DRIVERKIT_VERSION)) {
-    OSDictionarySetValue(dictionary, kIOHIDProductKey, product);
+    OSDictionarySetValue(dictionary,
+                         kIOHIDProductKey,
+                         product);
     product->release();
   }
 
   if (auto serialNumber = OSString::withCString("pqrs.org:Karabiner-DriverKit-VirtualHIDPointing")) {
-    OSDictionarySetValue(dictionary, kIOHIDSerialNumberKey, serialNumber);
+    OSDictionarySetValue(dictionary,
+                         kIOHIDSerialNumberKey,
+                         serialNumber);
     serialNumber->release();
   }
 
-  if (auto vendorId = OSNumber::withNumber(static_cast<uint32_t>(0x16c0), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDVendorIDKey, vendorId);
+  if (auto vendorId = OSNumber::withNumber(static_cast<uint32_t>(0x16c0),
+                                           32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDVendorIDKey,
+                         vendorId);
     vendorId->release();
   }
 
-  if (auto productId = OSNumber::withNumber(static_cast<uint32_t>(0x27da), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDProductIDKey, productId);
+  if (auto productId = OSNumber::withNumber(static_cast<uint32_t>(0x27da),
+                                            32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDProductIDKey,
+                         productId);
     productId->release();
   }
 
-  if (auto locationId = OSNumber::withNumber(static_cast<uint32_t>(0), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDLocationIDKey, locationId);
+  if (auto locationId = OSNumber::withNumber(static_cast<uint32_t>(0),
+                                             32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDLocationIDKey,
+                         locationId);
     locationId->release();
   }
 
-  if (auto usagePage = OSNumber::withNumber(static_cast<uint32_t>(kHIDPage_GenericDesktop), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDPrimaryUsagePageKey, usagePage);
+  if (auto usagePage = OSNumber::withNumber(static_cast<uint32_t>(kHIDPage_GenericDesktop),
+                                            32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDPrimaryUsagePageKey,
+                         usagePage);
     usagePage->release();
   }
 
-  if (auto usage = OSNumber::withNumber(static_cast<uint32_t>(kHIDUsage_GD_Mouse), 32)) {
-    OSDictionarySetValue(dictionary, kIOHIDPrimaryUsageKey, usage);
+  if (auto usage = OSNumber::withNumber(static_cast<uint32_t>(kHIDUsage_GD_Mouse),
+                                        32)) {
+    OSDictionarySetValue(dictionary,
+                         kIOHIDPrimaryUsageKey,
+                         usage);
     usage->release();
   }
 
@@ -194,9 +232,11 @@ OSDictionary* org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::newDeviceDescript
 }
 
 OSData* org_pqrs_Karabiner_DriverKit_VirtualHIDPointing::newReportDescriptor() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " newReportDescriptor");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " newReportDescriptor");
 
-  return OSData::withBytes(reportDescriptor, sizeof(reportDescriptor));
+  return OSData::withBytes(reportDescriptor,
+                           sizeof(reportDescriptor));
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing, postReport) {
@@ -218,7 +258,8 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing, postReport) 
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing, reset) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " reset");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " reset");
 
   // Post empty reports
 
@@ -228,7 +269,8 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing, reset) {
     const void* address;
     size_t length;
   } inputs[] = {
-      {&pointing_input, sizeof(pointing_input)},
+      {&pointing_input,
+       sizeof(pointing_input)},
   };
 
   for (const auto& input : inputs) {
@@ -237,7 +279,9 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing, reset) {
                                                                input.length,
                                                                &memory);
     if (kr != kIOReturnSuccess) {
-      os_log(OS_LOG_DEFAULT, LOG_PREFIX " reset createWithBytes error: 0x%x", kr);
+      os_log(OS_LOG_DEFAULT,
+             LOG_PREFIX " reset createWithBytes error: 0x%x",
+             kr);
       return kr;
     }
 

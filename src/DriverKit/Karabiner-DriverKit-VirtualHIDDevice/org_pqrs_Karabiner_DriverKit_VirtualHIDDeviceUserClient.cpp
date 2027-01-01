@@ -41,13 +41,15 @@ struct org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient_IVars {
 };
 
 bool org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::init() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " init");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " init");
 
   if (!super::init()) {
     return false;
   }
 
-  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient_IVars, 1);
+  ivars = IONewZero(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient_IVars,
+                    1);
   if (ivars == nullptr) {
     return false;
   }
@@ -56,23 +58,29 @@ bool org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::init() {
 }
 
 void org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::free() {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " free");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " free");
 
   OSSafeReleaseNULL(ivars->keyboard);
   OSSafeReleaseNULL(ivars->pointing);
 
-  IOSafeDeleteNULL(ivars, org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient_IVars, 1);
+  IOSafeDeleteNULL(ivars,
+                   org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient_IVars,
+                   1);
 
   super::free();
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient, Start) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " Start");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " Start");
 
   {
-    auto kr = Start(provider, SUPERDISPATCH);
+    auto kr = Start(provider,
+                    SUPERDISPATCH);
     if (kr != kIOReturnSuccess) {
-      os_log(OS_LOG_DEFAULT, LOG_PREFIX " Start failed");
+      os_log(OS_LOG_DEFAULT,
+             LOG_PREFIX " Start failed");
       return kr;
     }
   }
@@ -81,9 +89,11 @@ kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient, Star
 }
 
 kern_return_t IMPL(org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient, Stop) {
-  os_log(OS_LOG_DEFAULT, LOG_PREFIX " Stop");
+  os_log(OS_LOG_DEFAULT,
+         LOG_PREFIX " Stop");
 
-  return Stop(provider, SUPERDISPATCH);
+  return Stop(provider,
+              SUPERDISPATCH);
 }
 
 kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::ExternalMethod(uint64_t selector,
@@ -109,15 +119,21 @@ kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::ExternalM
 
         IOService* client;
 
-        auto kr = Create(this, "VirtualHIDKeyboardProperties", &client);
+        auto kr = Create(this,
+                         "VirtualHIDKeyboardProperties",
+                         &client);
         if (kr != kIOReturnSuccess) {
-          os_log(OS_LOG_DEFAULT, LOG_PREFIX " IOService::Create failed: 0x%x", kr);
+          os_log(OS_LOG_DEFAULT,
+                 LOG_PREFIX " IOService::Create failed: 0x%x",
+                 kr);
           return kr;
         }
 
-        ivars->keyboard = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard, client);
+        ivars->keyboard = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDKeyboard,
+                                        client);
         if (!ivars->keyboard) {
-          os_log(OS_LOG_DEFAULT, LOG_PREFIX " OSDynamicCast failed");
+          os_log(OS_LOG_DEFAULT,
+                 LOG_PREFIX " OSDynamicCast failed");
           client->release();
           return kIOReturnError;
         }
@@ -135,7 +151,8 @@ kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::ExternalM
       if (ivars->keyboard) {
         IOMemoryDescriptor* memory = nullptr;
 
-        auto kr = createIOMemoryDescriptor(arguments, &memory);
+        auto kr = createIOMemoryDescriptor(arguments,
+                                           &memory);
         if (kr == kIOReturnSuccess) {
           kr = ivars->keyboard->postReport(memory);
           OSSafeReleaseNULL(memory);
@@ -155,15 +172,21 @@ kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::ExternalM
       if (!ivars->pointing) {
         IOService* client;
 
-        auto kr = Create(this, "VirtualHIDPointingProperties", &client);
+        auto kr = Create(this,
+                         "VirtualHIDPointingProperties",
+                         &client);
         if (kr != kIOReturnSuccess) {
-          os_log(OS_LOG_DEFAULT, LOG_PREFIX " IOService::Create failed: 0x%x", kr);
+          os_log(OS_LOG_DEFAULT,
+                 LOG_PREFIX " IOService::Create failed: 0x%x",
+                 kr);
           return kr;
         }
 
-        ivars->pointing = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing, client);
+        ivars->pointing = OSDynamicCast(org_pqrs_Karabiner_DriverKit_VirtualHIDPointing,
+                                        client);
         if (!ivars->pointing) {
-          os_log(OS_LOG_DEFAULT, LOG_PREFIX " OSDynamicCast failed");
+          os_log(OS_LOG_DEFAULT,
+                 LOG_PREFIX " OSDynamicCast failed");
           client->release();
           return kIOReturnError;
         }
@@ -181,7 +204,8 @@ kern_return_t org_pqrs_Karabiner_DriverKit_VirtualHIDDeviceUserClient::ExternalM
       if (ivars->pointing) {
         IOMemoryDescriptor* memory = nullptr;
 
-        auto kr = createIOMemoryDescriptor(arguments, &memory);
+        auto kr = createIOMemoryDescriptor(arguments,
+                                           &memory);
         if (kr == kIOReturnSuccess) {
           kr = ivars->pointing->postReport(memory);
           OSSafeReleaseNULL(memory);

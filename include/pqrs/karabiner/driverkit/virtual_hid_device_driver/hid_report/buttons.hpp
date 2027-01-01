@@ -45,7 +45,9 @@ public:
     return false;
   }
 
-  bool operator==(const buttons& other) const { return (memcmp(this, &other, sizeof(*this)) == 0); }
+  bool operator==(const buttons& other) const { return (memcmp(this,
+                                                               &other,
+                                                               sizeof(*this)) == 0); }
   bool operator!=(const buttons& other) const { return !(*this == other); }
 
 private:

@@ -65,7 +65,8 @@ public:
     if (!dispatcher) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
-    auto result = std::unique_ptr<io_service_client>(new io_service_client(dispatcher, std::move(parameters)));
+    auto result = std::unique_ptr<io_service_client>(new io_service_client(dispatcher,
+                                                                           std::move(parameters)));
     if (!result->attached()) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
@@ -284,7 +285,8 @@ private:
         .dispatcher = weak_dispatcher_,
         .matching_dictionary = *matching_dictionary,
         .handlers = {
-            .service_matched = [this](auto&& registry_entry_id, auto&& service_ptr) {
+            .service_matched = [this](auto&& registry_entry_id,
+                                      auto&& service_ptr) {
               logger::get_logger()->debug("{0} iokit_service_monitor::service_matched",
                                           log_label_);
 
@@ -313,7 +315,8 @@ private:
                 notify<&handlers::state_changed>();
               });
             },
-            .error_occurred = [this](auto&& message, auto&& kern_return) {
+            .error_occurred = [this](auto&& message,
+                                     auto&& kern_return) {
               logger::get_logger()->error("{0} iokit_service_monitor {1} {2}",
                                           log_label_,
                                           message,
@@ -331,7 +334,9 @@ private:
   template <auto Member, typename... Args>
   void notify(Args&&... args) {
     auto callbacks = callbacks_;
-    if (const auto& callback = (*callbacks).*Member) { callback(std::forward<Args>(args)...); }
+    if (const auto& callback = (*callbacks).*Member) {
+      callback(std::forward<Args>(args)...);
+    }
   }
 
   const pqrs::not_null_shared_ptr_t<const handlers> callbacks_;
@@ -387,7 +392,8 @@ private:
         return;
       }
 
-      services_.push_back(std::make_shared<matched_service>(registry_entry_id, service));
+      services_.push_back(std::make_shared<matched_service>(registry_entry_id,
+                                                            service));
     }
 
     void erase(pqrs::osx::iokit_registry_entry_id::value_t registry_entry_id) {

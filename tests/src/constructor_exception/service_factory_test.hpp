@@ -23,7 +23,9 @@ static_assert(std::is_same_v<decltype(io_service_client::make({})), std::expecte
 
 inline bool require(bool condition, const char* message) {
   if (!condition) {
-    std::fprintf(stderr, "DriverKit service factory: %s\n", message);
+    std::fprintf(stderr,
+                 "DriverKit service factory: %s\n",
+                 message);
   }
   return condition;
 }
@@ -52,7 +54,8 @@ public:
   }
   ~temporary_directory() {
     std::error_code error;
-    std::filesystem::remove_all(path, error);
+    std::filesystem::remove_all(path,
+                                error);
   }
   std::filesystem::path path;
 };
@@ -61,9 +64,12 @@ inline bool check_errors(const std::shared_ptr<pqrs::dispatcher::dispatcher>& di
   auto missing_server = server::make({});
   auto missing_manager = manager::make({});
   auto missing_io = io_service_client::make({});
-  bool ok = require(!missing_server && missing_server.error() == server::make_error::dispatcher_unavailable, "missing server dispatcher");
-  ok &= require(!missing_manager && missing_manager.error() == manager::make_error::dispatcher_unavailable, "missing manager dispatcher");
-  ok &= require(!missing_io && missing_io.error() == io_service_client::make_error::dispatcher_unavailable, "missing IOKit dispatcher");
+  bool ok = require(!missing_server && missing_server.error() == server::make_error::dispatcher_unavailable,
+                    "missing server dispatcher");
+  ok &= require(!missing_manager && missing_manager.error() == manager::make_error::dispatcher_unavailable,
+                "missing manager dispatcher");
+  ok &= require(!missing_io && missing_io.error() == io_service_client::make_error::dispatcher_unavailable,
+                "missing IOKit dispatcher");
 
   auto time = std::make_shared<pqrs::dispatcher::hardware_time_source>();
   auto stopped = std::make_shared<pqrs::dispatcher::dispatcher>(time);
@@ -71,30 +77,44 @@ inline bool check_errors(const std::shared_ptr<pqrs::dispatcher::dispatcher>& di
   auto stopped_server = server::make({.dispatcher = stopped});
   auto stopped_manager = manager::make({.dispatcher = stopped});
   auto stopped_io = io_service_client::make({.dispatcher = stopped});
-  ok &= require(!stopped_server && stopped_server.error() == server::make_error::dispatcher_unavailable, "stopped server dispatcher");
-  ok &= require(!stopped_manager && stopped_manager.error() == manager::make_error::dispatcher_unavailable, "stopped manager dispatcher");
-  ok &= require(!stopped_io && stopped_io.error() == io_service_client::make_error::dispatcher_unavailable, "stopped IOKit dispatcher");
+  ok &= require(!stopped_server && stopped_server.error() == server::make_error::dispatcher_unavailable,
+                "stopped server dispatcher");
+  ok &= require(!stopped_manager && stopped_manager.error() == manager::make_error::dispatcher_unavailable,
+                "stopped manager dispatcher");
+  ok &= require(!stopped_io && stopped_io.error() == io_service_client::make_error::dispatcher_unavailable,
+                "stopped IOKit dispatcher");
 
-  auto invalid_server = server::make({.dispatcher = dispatcher, .socket_file_path = {}});
-  ok &= require(!invalid_server && invalid_server.error() == server::make_error::invalid_options, "invalid server path");
+  auto invalid_server = server::make({.dispatcher = dispatcher,
+                                      .socket_file_path = {}});
+  ok &= require(!invalid_server && invalid_server.error() == server::make_error::invalid_options,
+                "invalid server path");
   auto options = server::make_parameters{}.options;
   options.common_parameters.max_pending_request_count = 0;
-  auto invalid_options = server::make({.dispatcher = dispatcher, .options = options});
-  ok &= require(!invalid_options && invalid_options.error() == server::make_error::invalid_options, "invalid server options");
-  auto invalid_io = io_service_client::make({.dispatcher = dispatcher, .service_name = std::string("service\0suffix", 14)});
-  ok &= require(!invalid_io && invalid_io.error() == io_service_client::make_error::invalid_matching_dictionary, "invalid IOKit matching name");
+  auto invalid_options = server::make({.dispatcher = dispatcher,
+                                       .options = options});
+  ok &= require(!invalid_options && invalid_options.error() == server::make_error::invalid_options,
+                "invalid server options");
+  auto invalid_io = io_service_client::make({.dispatcher = dispatcher,
+                                             .service_name = std::string("service\0suffix",
+                                                                         14)});
+  ok &= require(!invalid_io && invalid_io.error() == io_service_client::make_error::invalid_matching_dictionary,
+                "invalid IOKit matching name");
   return ok;
 }
 
 // Native matching is canceled before any driver connection can be delivered.
 inline bool check_missing_run_loop(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatcher) {
-  auto io = io_service_client::make({.dispatcher = dispatcher, .service_name = "org.pqrs.test.driverkit.missing"});
-  bool ok = require(!io && io.error() == io_service_client::make_error::shared_run_loop_unavailable, "missing native run loop error");
+  auto io = io_service_client::make({.dispatcher = dispatcher,
+                                     .service_name = "org.pqrs.test.driverkit.missing"});
+  bool ok = require(!io && io.error() == io_service_client::make_error::shared_run_loop_unavailable,
+                    "missing native run loop error");
   client_lifecycle_test::on_dispatcher(dispatcher, [&] {
     auto owner = manager::make({.dispatcher = dispatcher}).value();
     auto entry = owner->create_client(pqrs::unix_domain_stream::peer_id{42});
-    ok &= require(!entry && entry.error() == manager::make_error::shared_run_loop_unavailable, "entry setup error propagated");
-    ok &= require(owner->make_response(pqrs::unix_domain_stream::peer_id{42}).empty(), "failed entry was not installed");
+    ok &= require(!entry && entry.error() == manager::make_error::shared_run_loop_unavailable,
+                  "entry setup error propagated");
+    ok &= require(owner->make_response(pqrs::unix_domain_stream::peer_id{42}).empty(),
+                  "failed entry was not installed");
   });
   return ok;
 }
@@ -109,17 +129,21 @@ inline bool check_retry() {
   auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(time);
   bool ok = true;
   {
-    auto owner = server::make({.dispatcher = dispatcher, .socket_file_path = socket}).value();
+    auto owner = server::make({.dispatcher = dispatcher,
+                               .socket_file_path = socket})
+                     .value();
     client_lifecycle_test::on_dispatcher(dispatcher, [] {});
     std::filesystem::remove(blocked);
     // A timer restarted after every failure used to execute its initial tick
     // immediately, binding here without waiting for the one-second deadline.
     std::this_thread::sleep_for(100ms);
-    ok &= require(!std::filesystem::exists(socket) && !std::filesystem::exists(blocked), "retry ran before its deadline");
+    ok &= require(!std::filesystem::exists(socket) && !std::filesystem::exists(blocked),
+                  "retry ran before its deadline");
     time->set_now(pqrs::dispatcher::time_point(10999ms));
     dispatcher->invoke();
     client_lifecycle_test::on_dispatcher(dispatcher, [] {});
-    ok &= require(!std::filesystem::exists(blocked), "retry ran before one second");
+    ok &= require(!std::filesystem::exists(blocked),
+                  "retry ran before one second");
     time->set_now(pqrs::dispatcher::time_point(11s));
     dispatcher->invoke();
     ok &= require(wait_until([&] {
@@ -127,18 +151,22 @@ inline bool check_retry() {
                   }),
                   "server did not recover after directory failure");
   }
-  ok &= require(!std::filesystem::exists(socket), "destructor left a socket behind");
+  ok &= require(!std::filesystem::exists(socket),
+                "destructor left a socket behind");
   {
     const auto canceled = directory.path / "canceled";
     std::ofstream(canceled).put('x');
-    auto owner = server::make({.dispatcher = dispatcher, .socket_file_path = canceled / "service.sock"}).value();
+    auto owner = server::make({.dispatcher = dispatcher,
+                               .socket_file_path = canceled / "service.sock"})
+                     .value();
     owner.reset();
     std::filesystem::remove(canceled);
     time->set_now(pqrs::dispatcher::time_point(20s));
     dispatcher->invoke();
     client_lifecycle_test::on_dispatcher(dispatcher, [] {});
     std::this_thread::sleep_for(50ms);
-    ok &= require(!std::filesystem::exists(canceled), "destroyed server retried native startup");
+    ok &= require(!std::filesystem::exists(canceled),
+                  "destroyed server retried native startup");
   }
   dispatcher->terminate();
   return ok;
@@ -154,7 +182,8 @@ inline bool check_device_recreation() {
   client_lifecycle_test::on_dispatcher(dispatcher, [&] {
     owner = manager::make({.dispatcher = dispatcher}).value();
     owner->create_client(peer).value();
-    owner->initialize_keyboard(peer, keyboard_parameters{});
+    owner->initialize_keyboard(peer,
+                               keyboard_parameters{});
     owner->initialize_pointing(peer);
   });
   client_lifecycle_test::on_dispatcher(dispatcher, [] {});
@@ -162,7 +191,8 @@ inline bool check_device_recreation() {
   time->set_now(pqrs::dispatcher::time_point(14999ms));
   dispatcher->invoke();
   std::this_thread::sleep_for(25ms);
-  bool ok = require(io_service_test::matching_requests == initial, "devices recreated before five seconds");
+  bool ok = require(io_service_test::matching_requests == initial,
+                    "devices recreated before five seconds");
   time->set_now(pqrs::dispatcher::time_point(15s));
   dispatcher->invoke();
   ok &= require(wait_until([&] {
@@ -178,7 +208,8 @@ inline bool check_device_recreation() {
   client_lifecycle_test::on_dispatcher(dispatcher, [&] {
     auto parameters = keyboard_parameters{};
     parameters.set_product_id(pqrs::hid::product_id::value_t{0x1234});
-    owner->initialize_keyboard(peer, parameters);
+    owner->initialize_keyboard(peer,
+                               parameters);
   });
   client_lifecycle_test::on_dispatcher(dispatcher, [] {});
   const auto changed = io_service_test::matching_requests.load();
@@ -189,7 +220,8 @@ inline bool check_device_recreation() {
                 }),
                 "pointing retry was canceled by keyboard settings");
   std::this_thread::sleep_for(25ms);
-  ok &= require(io_service_test::matching_requests == changed + 1, "old keyboard wait survived settings replacement");
+  ok &= require(io_service_test::matching_requests == changed + 1,
+                "old keyboard wait survived settings replacement");
   client_lifecycle_test::on_dispatcher(dispatcher, [] {});
   time->set_now(pqrs::dispatcher::time_point(21s));
   dispatcher->invoke();
@@ -207,10 +239,12 @@ inline bool check_device_recreation() {
   time->set_now(pqrs::dispatcher::time_point(30s));
   dispatcher->invoke();
   std::this_thread::sleep_for(50ms);
-  ok &= require(io_service_test::matching_requests == stopped, "stopped device recreated");
+  ok &= require(io_service_test::matching_requests == stopped,
+                "stopped device recreated");
 
   client_lifecycle_test::on_dispatcher(dispatcher, [&] {
-    owner->initialize_keyboard(peer, keyboard_parameters{});
+    owner->initialize_keyboard(peer,
+                               keyboard_parameters{});
     owner->initialize_pointing(peer);
   });
   client_lifecycle_test::on_dispatcher(dispatcher, [] {});
@@ -219,7 +253,8 @@ inline bool check_device_recreation() {
   time->set_now(pqrs::dispatcher::time_point(40s));
   dispatcher->invoke();
   std::this_thread::sleep_for(50ms);
-  ok &= require(io_service_test::matching_requests == destroyed, "destroyed entry recreated a device");
+  ok &= require(io_service_test::matching_requests == destroyed,
+                "destroyed entry recreated a device");
   dispatcher->terminate();
   return ok;
 }
@@ -244,15 +279,19 @@ inline bool check_reconnection(const std::shared_ptr<pqrs::dispatcher::dispatche
         .dispatcher = dispatcher,
         .socket_file_path = pqrs::karabiner::driverkit::virtual_hid_device_service::constants::test_endpoint(),
         .handlers = {
-            .session_started = [&](const auto& context, const auto&) {
+            .session_started = [&](const auto& context,
+                                   const auto&) {
               peer = context.peer;
               session = context.session;
             },
-            .request_received = [&](auto target, const auto& buffer) {
+            .request_received = [&](auto target,
+                                    const auto& buffer) {
               if (buffer->size() >= 3 && (*buffer)[2] == std::to_underlying(request::virtual_hid_keyboard_initialize)) {
                 ++initialized;
-                const std::vector<uint8_t> status{std::to_underlying(response::virtual_hid_keyboard_ready), 1};
-                if (transport->async_respond(target, status) != pqrs::unix_domain_stream::submission_result::accepted) {
+                const std::vector<uint8_t> status{std::to_underlying(response::virtual_hid_keyboard_ready),
+                                                  1};
+                if (transport->async_respond(target,
+                                             status) != pqrs::unix_domain_stream::submission_result::accepted) {
                   replied = false;
                 }
               }
@@ -286,7 +325,10 @@ inline bool check_reconnection(const std::shared_ptr<pqrs::dispatcher::dispatche
                     }),
                     "initial session did not become ready");
   client_lifecycle_test::on_dispatcher(dispatcher, [&] {
-    if (peer && session) { transport->async_close_peer(*peer, *session); }
+    if (peer && session) {
+      transport->async_close_peer(*peer,
+                                  *session);
+    }
   });
   ok &= require(wait_until([&] {
                   return closed >= 1 && ready_false >= 1;
@@ -299,14 +341,17 @@ inline bool check_reconnection(const std::shared_ptr<pqrs::dispatcher::dispatche
   owner->async_virtual_hid_keyboard_initialize({});
   client_lifecycle_test::on_dispatcher(dispatcher, [] {});
   std::this_thread::sleep_for(50ms);
-  ok &= require(initialized == 2 && replied, "ready session did not suppress duplicate initialization");
+  ok &= require(initialized == 2 && replied,
+                "ready session did not suppress duplicate initialization");
   owner.reset();
   transport.reset();
   return ok;
 }
 
 inline bool check_native_cleanup(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatcher) {
-  auto owner = io_service_client::make({.dispatcher = dispatcher, .service_name = "org.pqrs.test.driverkit.missing"}).value();
+  auto owner = io_service_client::make({.dispatcher = dispatcher,
+                                        .service_name = "org.pqrs.test.driverkit.missing"})
+                   .value();
   auto lease = pqrs::osx::detail::iokit_service_monitor_shared_run_loop_thread::instance().acquire();
   std::binary_semaphore native_entered(0);
   std::binary_semaphore native_resume(0);
@@ -324,9 +369,11 @@ inline bool check_native_cleanup(const std::shared_ptr<pqrs::dispatcher::dispatc
     owner.reset();
   });
   started.get();
-  bool ok = require(released.wait_for(50ms) == std::future_status::timeout, "IOKit destructor did not wait for native cleanup");
+  bool ok = require(released.wait_for(50ms) == std::future_status::timeout,
+                    "IOKit destructor did not wait for native cleanup");
   native_resume.release();
-  ok &= require(released.wait_for(5s) == std::future_status::ready, "IOKit destructor did not finish");
+  ok &= require(released.wait_for(5s) == std::future_status::ready,
+                "IOKit destructor did not finish");
   released.get();
   return ok;
 }
